@@ -1,4 +1,10 @@
-import axios, { type AxiosError, type AxiosRequestConfig } from 'axios'
+import axios, {
+  type AxiosAdapter,
+  type AxiosError,
+  type AxiosInstance,
+  type AxiosRequestConfig,
+  type InternalAxiosRequestConfig,
+} from 'axios'
 import type {
   AnalysisResponse,
   ChatRequest,
@@ -6,14 +12,51 @@ import type {
   ClassificationResponse,
   HealthResponse,
 } from '../types/api'
+// Explicit `.ts` so this module also loads in the Node test runner, which does
+// not guess file extensions.
+import { discardSession, getAccessToken, requireSignIn } from './auth.ts'
 
 // The app API (FastAPI) listens on 8000. Port 11434 is the LLM provider (Ollama)
 // that the *backend* talks to — the browser must never call it directly.
 const DEFAULT_BASE_URL = 'http://localhost:8000'
 
-const baseURL = (import.meta.env.VITE_API_BASE_URL || DEFAULT_BASE_URL).replace(/\/+$/, '')
+// `import.meta.env` is injected by Vite at build time and is absent under the
+// Node test runner, so it is read defensively once.
+const viteEnv = (import.meta as ImportMeta & { readonly env?: Record<string, string | undefined> })
+  .env
+
+const baseURL = ((viteEnv?.VITE_API_BASE_URL ?? '') || DEFAULT_BASE_URL).replace(/\/+$/, '')
 
 export const apiBaseUrl = baseURL
+
+/**
+ * The only endpoints that accept a bearer token. Everything else — health in
+ * particular — stays anonymous, so the token is attached by path and never by
+ * a blanket "add to every request" rule.
+ */
+export const PROTECTED_PATHS = ['/api/chat', '/api/chat/clear', '/classify/', '/analyze/'] as const
+
+function pathOf(url: string | undefined): string {
+  if (!url) return ''
+
+  let value = url.trim()
+
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      value = new URL(value).pathname
+    } catch {
+      return ''
+    }
+  }
+
+  const cut = value.search(/[?#]/)
+  return cut === -1 ? value : value.slice(0, cut)
+}
+
+/** True for exactly the four protected endpoints, and for nothing else. */
+export function needsAuthorization(url?: string): boolean {
+  return (PROTECTED_PATHS as readonly string[]).includes(pathOf(url))
+}
 
 interface RequestOptions {
   retries?: number
@@ -21,27 +64,91 @@ interface RequestOptions {
   timeoutMs?: number
 }
 
-export class ApiError extends Error {
+export interface ApiErrorOptions {
   status?: number
+  /** The backend's stable error code, for example `token_expired`. */
+  code?: string
+  retryAfterSeconds?: number
+}
 
-  constructor(message: string, status?: number) {
+export class ApiError extends Error {
+  readonly status?: number
+  readonly code?: string
+  readonly retryAfterSeconds?: number
+
+  constructor(message: string, options: ApiErrorOptions = {}) {
     super(message)
     this.name = 'ApiError'
-    this.status = status
+    this.status = options.status
+    this.code = options.code
+    this.retryAfterSeconds = options.retryAfterSeconds
   }
+}
+
+/**
+ * Fallback text per backend code. The server always sends a human `detail`,
+ * which wins; these exist so a code the UI can branch on is never shown as a
+ * bare status number.
+ */
+const CODE_MESSAGES: Record<string, string> = {
+  authentication_required: 'Please sign in to continue.',
+  token_expired: 'Your sign-in has expired. Please sign in again.',
+  token_invalid: 'Your sign-in is not valid any more. Please sign in again.',
+  token_not_yet_valid:
+    'The sign-in token is not valid yet. Check the device clock, then sign in again.',
+  session_owner_mismatch:
+    'This conversation belongs to a different account. A new conversation has started.',
+  session_scope_mismatch:
+    'This conversation cannot be continued after signing in. A new conversation has started.',
+  access_policy_missing: 'This action is not available on this deployment.',
+  access_denied: 'You do not have access to this action.',
+  authentication_unavailable: 'Sign-in is temporarily unavailable. Please try again in a moment.',
+  authentication_misconfigured:
+    'Sign-in is not configured correctly on this deployment. Please report this.',
 }
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms)
+    setTimeout(resolve, ms)
   })
+}
+
+function readCode(data: unknown): string | undefined {
+  if (!data || typeof data !== 'object') return undefined
+  const code = (data as Record<string, unknown>).code
+  return typeof code === 'string' && code.trim() ? code.trim() : undefined
+}
+
+function readRetryAfter(error: unknown): number | undefined {
+  if (!axios.isAxiosError(error)) return undefined
+  const headers = error.response?.headers as Record<string, unknown> | undefined
+  const raw = headers?.['retry-after'] ?? headers?.['Retry-After']
+  const seconds = Number(raw)
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined
 }
 
 function isRetryable(error: unknown): boolean {
   if (!axios.isAxiosError(error)) return false
   if (!error.response) return true
+
+  const code = readCode(error.response.data)
+  // A deployment that cannot verify identity, or has no policy for the route,
+  // will answer the same way every time: retrying only hides the problem.
+  if (code === 'authentication_misconfigured' || code === 'access_policy_missing') return false
+
   const status = error.response.status
+  // 401 and 403 are decisions, not glitches. Retrying them with the same token
+  // cannot succeed and would look like a loop.
+  if (status === 401 || status === 403) return false
+
   return status === 408 || status === 425 || status === 429 || status >= 500
+}
+
+function waitBeforeRetry(error: unknown, attempt: number, delayMs: number): number {
+  const retryAfter = readRetryAfter(error)
+  // Honour the server's hint, but never wait longer than 20 s in the browser.
+  if (retryAfter !== undefined) return Math.min(retryAfter, 20) * 1000
+  return delayMs * (attempt + 1)
 }
 
 function readDetail(data: unknown): string | undefined {
@@ -85,6 +192,9 @@ function messageFromError(error: unknown): string {
   const detail = readDetail(axiosError.response?.data)
   if (detail) return detail
 
+  const code = readCode(axiosError.response?.data)
+  if (code && CODE_MESSAGES[code]) return CODE_MESSAGES[code]
+
   if (axiosError.code === 'ERR_NETWORK') {
     return `Cannot reach the backend at ${baseURL}. Make sure it is running, then try again.`
   }
@@ -103,18 +213,117 @@ function messageFromError(error: unknown): string {
   return 'Something went wrong while talking to the backend.'
 }
 
+function toApiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error
+
+  if (axios.isAxiosError(error)) {
+    return new ApiError(messageFromError(error), {
+      status: error.response?.status,
+      code: readCode(error.response?.data),
+      retryAfterSeconds: readRetryAfter(error),
+    })
+  }
+
+  if (error instanceof Error) return new ApiError(error.message)
+
+  return new ApiError('Something went wrong while talking to the backend.')
+}
+
 export function getErrorMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message
   return messageFromError(error)
 }
 
-class ApiService {
-  private client = axios.create({
-    baseURL,
-    headers: {
-      Accept: 'application/json',
-    },
-  })
+/** True for a 401, or any refusal whose code names a credential problem. */
+export function isAuthError(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return false
+  if (error.status === 401) return true
+  return (
+    error.code === 'token_expired' ||
+    error.code === 'token_invalid' ||
+    error.code === 'token_not_yet_valid'
+  )
+}
+
+/** True when the id was bound to another account or to the other id scope. */
+export function isSessionScopeError(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'session_owner_mismatch' || error.code === 'session_scope_mismatch')
+  )
+}
+
+/** True when the deployment could not verify identity at all (503). */
+export function isAuthServiceUnavailable(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.code === 'authentication_unavailable' || error.code === 'authentication_misconfigured')
+  )
+}
+
+/**
+ * An `s_` id must never travel with a bearer token. The server ignores it, so
+ * sending it would only hide a client bug — and a stale anonymous id must not
+ * look like it opened the account's conversation.
+ */
+function usableSessionId(candidate?: string): string | undefined {
+  if (!candidate) return undefined
+  if (getAccessToken() && candidate.trim().startsWith('s_')) return undefined
+  return candidate
+}
+
+function attachAuthorization(config: InternalAxiosRequestConfig) {
+  if (!needsAuthorization(config.url)) return config
+
+  const token = getAccessToken()
+  if (token) {
+    config.headers.set('Authorization', `Bearer ${token}`)
+  } else {
+    // Signed out: send no header at all. An empty or stale value would be a
+    // credential the server has to reject.
+    config.headers.delete('Authorization')
+  }
+
+  return config
+}
+
+/**
+ * React to a refusal the first time it is seen, before the error reaches the
+ * page: a 401 makes the token unusable, and a session-scope 403 makes the id
+ * unusable. Neither is ever retried with the same value.
+ */
+function recordAuthFailure(error: unknown) {
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status
+    const code = readCode(error.response?.data)
+
+    if (status === 401) {
+      requireSignIn(
+        (code && CODE_MESSAGES[code]) || 'Please sign in to continue with this action.',
+      )
+    } else if (status === 403 && (code === 'session_owner_mismatch' || code === 'session_scope_mismatch')) {
+      discardSession('scope-mismatch')
+    }
+  }
+
+  return Promise.reject(error)
+}
+
+export class ApiService {
+  private client: AxiosInstance
+
+  constructor(options: { adapter?: AxiosAdapter } = {}) {
+    this.client = axios.create({
+      baseURL,
+      headers: {
+        Accept: 'application/json',
+      },
+      ...(options.adapter ? { adapter: options.adapter } : {}),
+    })
+
+    this.client.interceptors.request.use(attachAuthorization)
+    this.client.interceptors.response.use((response) => response, recordAuthFailure)
+  }
 
   private async request<T>(config: AxiosRequestConfig, options: RequestOptions = {}): Promise<T> {
     const { retries = 2, delayMs = 3500, timeoutMs = 90000 } = options
@@ -127,19 +336,15 @@ class ApiService {
       } catch (error) {
         lastError = error
         if (attempt === retries || !isRetryable(error)) break
-        await sleep(delayMs * (attempt + 1))
+        await sleep(waitBeforeRetry(error, attempt, delayMs))
       }
     }
 
-    if (axios.isAxiosError(lastError)) {
-      throw new ApiError(messageFromError(lastError), lastError.response?.status)
-    }
-
-    if (lastError instanceof Error) throw lastError
-    throw new ApiError('Something went wrong while talking to the backend.')
+    throw toApiError(lastError)
   }
 
   checkHealth(): Promise<HealthResponse> {
+    // Public endpoint: the request interceptor attaches nothing here.
     return this.request<HealthResponse>(
       { method: 'GET', url: '/api/health' },
       { retries: 0, timeoutMs: 8000 },
@@ -150,6 +355,8 @@ class ApiService {
     const formData = new FormData()
     formData.append('file', file)
 
+    // No Content-Type here on purpose: the browser must set
+    // `multipart/form-data; boundary=…` itself, or the upload cannot be parsed.
     return this.request<ClassificationResponse>(
       { method: 'POST', url: '/classify/', data: formData },
       { retries: 2, delayMs: 4000, timeoutMs: 120000 },
@@ -175,7 +382,8 @@ class ApiService {
     const payload: ChatRequest = { message, use_web_search: useWebSearch }
     // Sent only when a conversation is already open, so the first turn stays
     // anonymous and lets the backend mint the id.
-    if (sessionId) payload.session_id = sessionId
+    const usable = usableSessionId(sessionId)
+    if (usable) payload.session_id = usable
 
     return this.request<ChatResponse>(
       { method: 'POST', url: '/api/chat', data: payload },
@@ -186,12 +394,18 @@ class ApiService {
   }
 
   async clearChat(sessionId?: string): Promise<void> {
+    const usable = usableSessionId(sessionId)
+
+    // Signed in with an anonymous id: there is nothing of this account's to
+    // clear, and the backend would refuse it. Do not call at all.
+    if (sessionId && !usable) return
+
     try {
       await this.request<void>(
         {
           method: 'POST',
           url: '/api/chat/clear',
-          data: sessionId ? { session_id: sessionId } : {},
+          data: usable ? { session_id: usable } : {},
         },
         { retries: 0, timeoutMs: 10000 },
       )

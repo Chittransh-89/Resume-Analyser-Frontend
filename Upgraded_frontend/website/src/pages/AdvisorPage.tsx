@@ -3,7 +3,9 @@ import { marked } from 'marked'
 import PageShell from '../components/layout/PageShell'
 import PageHeader from '../components/layout/PageHeader'
 import { useBackendStatus } from '../components/BackendStatus'
-import { ApiError, chatService, getErrorMessage } from '../services/api'
+import { ApiError, chatService, getErrorMessage, isSessionScopeError } from '../services/api'
+import { getSessionId, setSessionId } from '../services/auth'
+import { useAuth } from '../hooks/useAuth'
 import type { ChatResponse } from '../types/api'
 import { Chat, Search, Send, Trash } from '../components/icons'
 
@@ -11,6 +13,8 @@ interface ChatMeta {
   usedWebSearch?: boolean
   googleLinks?: string[]
   youtubeLinks?: string[]
+  /** False when the backend did not carry earlier turns into this reply. */
+  historyPreserved?: boolean
 }
 
 interface ChatMessage {
@@ -143,10 +147,18 @@ const AdvisorPage = () => {
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
-  // Conversation handle for the backend session API. A ref, not state, because
-  // it never affects rendering; and deliberately not persisted anywhere, so a
-  // refresh or a new tab starts a fresh conversation.
-  const sessionIdRef = useRef<string | null>(null)
+  // The conversation handle and the sign-in token live in `src/services/auth.ts`,
+  // in memory only: no localStorage, no sessionStorage and no cookie, so a
+  // refresh, a new tab or a crash starts a fresh conversation.
+  const {
+    status: authStatus,
+    notice: authNotice,
+    signInRequired,
+    sessionEpoch,
+    sessionResetReason,
+  } = useAuth()
+  const epochRef = useRef(sessionEpoch)
+  const [banner, setBanner] = useState('')
   const { status } = useBackendStatus()
 
   useEffect(() => {
@@ -164,6 +176,24 @@ const AdvisorPage = () => {
     })
   }, [messages, loading])
 
+  // A change of session scope drops the visible transcript: on sign-in, on
+  // sign-out, or after the backend refused the id. The server never carries an
+  // anonymous conversation into an account, so the UI must not pretend it does.
+  useEffect(() => {
+    if (epochRef.current === sessionEpoch) return
+    epochRef.current = sessionEpoch
+    setMessages([WELCOME_MESSAGE])
+    setInput('')
+
+    if (sessionResetReason === 'sign-in') {
+      setBanner('Signed in. This is a new conversation — your guest chat was not carried over.')
+    } else if (sessionResetReason === 'sign-out') {
+      setBanner('Signed out. This is a new, anonymous conversation.')
+    } else if (sessionResetReason === 'scope-mismatch') {
+      setBanner('That conversation belongs to a different account. A new conversation has started.')
+    }
+  }, [sessionEpoch, sessionResetReason])
+
   const sendMessage = async (text: string) => {
     const content = text.trim()
     if (!content || loading) return
@@ -176,7 +206,7 @@ const AdvisorPage = () => {
     setLoading(true)
 
     const requestTurn = () =>
-      chatService.sendMessage(content, false, sessionIdRef.current ?? undefined)
+      chatService.sendMessage(content, false, getSessionId() ?? undefined)
 
     try {
       let data: ChatResponse
@@ -187,8 +217,9 @@ const AdvisorPage = () => {
         // The backend rejects a malformed session id with 422 before it does any
         // work. Forgetting the id and retrying exactly once recovers the chat;
         // the retry only runs when an id was actually sent, so it cannot loop.
-        if (!sessionIdRef.current || !isInvalidSessionError(error)) throw error
-        sessionIdRef.current = null
+        if (!getSessionId() || !isInvalidSessionError(error)) throw error
+        // Rejected as malformed before any work: forget it and retry once.
+        setSessionId(null)
         data = await requestTurn()
       }
 
@@ -201,7 +232,7 @@ const AdvisorPage = () => {
       // Only a completed turn adopts the returned id: a failed turn must never
       // replace a session id that is known to work.
       if (typeof data.session_id === 'string' && data.session_id) {
-        sessionIdRef.current = data.session_id
+        setSessionId(data.session_id)
       }
 
       setMessages((previous) => [
@@ -215,29 +246,39 @@ const AdvisorPage = () => {
             usedWebSearch: data.used_web_search,
             googleLinks: data.google_links,
             youtubeLinks: data.youtube_links,
+            historyPreserved: data.history_preserved,
           },
         },
       ])
     } catch (err) {
-      setMessages((previous) => [
-        ...previous,
-        {
-          id: nextMessageId(),
-          role: 'assistant',
-          content: `**That request did not finish.** ${getErrorMessage(err)}`,
-          createdAt: new Date(),
-        },
-      ])
+      if (isSessionScopeError(err)) {
+        // The id was bound to another account, or to the other scope. The auth
+        // store already dropped it, so the honest recovery is a new
+        // conversation — never a retry with the same id.
+        setMessages([WELCOME_MESSAGE])
+        setBanner('That conversation belongs to a different account. A new conversation has started.')
+      } else {
+        setMessages((previous) => [
+          ...previous,
+          {
+            id: nextMessageId(),
+            role: 'assistant',
+            content: `**That request did not finish.** ${getErrorMessage(err)}`,
+            createdAt: new Date(),
+          },
+        ])
+      }
     } finally {
       setLoading(false)
     }
   }
 
   const clearChat = () => {
-    const sessionId = sessionIdRef.current
+    const sessionId = getSessionId()
     // Forget the id first: even if the backend call fails, the next message must
     // start a new conversation instead of continuing the old one.
-    sessionIdRef.current = null
+    setSessionId(null)
+    setBanner('')
     setMessages([WELCOME_MESSAGE])
     setInput('')
     void chatService.clear(sessionId ?? undefined)
@@ -280,6 +321,15 @@ const AdvisorPage = () => {
         }
       />
 
+      {(signInRequired || banner) && (
+        <div
+          className="mx-auto mb-4 max-w-3xl rounded-lg border border-warn/30 bg-warn/10 px-4 py-3 text-sm text-warn"
+          role="status"
+        >
+          {signInRequired ? authNotice || 'Sign in to continue with this conversation.' : banner}
+        </div>
+      )}
+
       <div className="mx-auto max-w-3xl">
         <div className="panel flex h-[68dvh] min-h-[420px] max-h-[660px] flex-col overflow-hidden">
           <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-5">
@@ -298,10 +348,13 @@ const AdvisorPage = () => {
                 </p>
               </div>
             </div>
-            <span className="tag">
-              <Search size={11} />
-              Web search available
-            </span>
+            <div className="flex shrink-0 items-center gap-2">
+              {authStatus === 'signed-in' && <span className="tag tag-cyan">Signed in</span>}
+              <span className="tag">
+                <Search size={11} />
+                Web search available
+              </span>
+            </div>
           </div>
 
           <div
@@ -345,6 +398,10 @@ const AdvisorPage = () => {
                         <Search size={11} />
                         Live web search
                       </span>
+                    )}
+
+                    {!isUser && message.meta?.historyPreserved === false && (
+                      <span className="tag tag-warn mt-2">New conversation</span>
                     )}
 
                     {!isUser && (
@@ -422,13 +479,13 @@ const AdvisorPage = () => {
                 placeholder="Ask about careers, skills, or roadmaps…"
                 value={input}
                 onChange={(event) => setInput(event.target.value)}
-                disabled={loading}
+                disabled={loading || signInRequired}
                 autoComplete="off"
               />
               <button
                 type="submit"
                 className="btn btn-primary h-11 w-11 shrink-0 p-0"
-                disabled={!input.trim() || loading}
+                disabled={!input.trim() || loading || signInRequired}
                 aria-label="Send message"
               >
                 <Send size={18} />

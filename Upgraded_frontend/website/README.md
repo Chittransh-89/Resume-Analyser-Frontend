@@ -83,6 +83,63 @@ without it — bounded recovery, never a retry loop.
 
 ---
 
+## Sign-in (Google ID token)
+
+The backend verifies Google **ID tokens** itself. This app asks Google Identity Services for one and
+sends it as `Authorization: Bearer <id_token>`. There is no cookie, no session exchange and no
+client secret.
+
+| Item | Where it lives |
+|---|---|
+| The token | A module variable in `src/services/auth.ts`. **Memory only** — no `localStorage`, no `sessionStorage`, no cookie, so a refresh leaves nothing behind |
+| The sign-in button | `src/components/GoogleSignIn.tsx`, rendered in the navbar |
+| The client id | `VITE_GOOGLE_CLIENT_ID` — public configuration, compiled into the bundle |
+| The auth state | `signed-out`, `signing-in`, `signed-in`, `auth-error` (`src/services/auth.ts`, read in components through `src/hooks/useAuth.ts`) |
+
+Only these four requests carry the token (`src/services/api.ts`):
+
+- `POST /api/chat`
+- `POST /api/chat/clear`
+- `POST /classify/`
+- `POST /analyze/`
+
+`GET /api/health` and every other request are sent with no credential at all. A profile object or an
+email address is never treated as proof of identity; only the ID token goes to the server.
+
+### Sessions: anonymous vs signed in
+
+| | Id prefix | When it is dropped |
+|---|---|---|
+| Guest conversation | `s_…` | On sign-in, on sign-out, on **Clear** |
+| Account conversation | `u_…` | On sign-out, on **Clear**, on `403 session_owner_mismatch` / `session_scope_mismatch` |
+
+Rules the code enforces:
+
+- Sign-in always drops the guest id and clears the visible transcript. Anonymous history is never
+  carried into an account — the backend does not import it, so the UI must not suggest it does.
+- An `s_` id is never sent while a token is present, and **Clear** makes no request at all in that case.
+- Sign-out forgets the token, the `u_` id and the transcript, and calls
+  `google.accounts.id.disableAutoSelect()` so the next sign-in cannot silently reuse the same account.
+- The frontend never invents a session id and never edits its prefix; the backend mints it and
+  states the scope.
+
+### Error handling
+
+The client branches on the backend's `code`, never on prose:
+
+| `code` | Behaviour |
+|---|---|
+| `authentication_required` | Signed out, **sign-in required** banner, the composer is disabled |
+| `token_expired`, `token_invalid`, `token_not_yet_valid` | Token cleared, sign-in requested, the request is never retried with that token |
+| `session_owner_mismatch`, `session_scope_mismatch` | Id dropped, transcript cleared, a new conversation starts |
+| `access_policy_missing` | Generic message, never retried |
+| `authentication_unavailable` | Temporary message; the retry waits for `Retry-After` (at most 2 attempts) |
+| `authentication_misconfigured` | Generic configuration message, never retried |
+
+Chat turns are still never retried, so one question can never be appended twice.
+
+---
+
 ## Configuration
 
 Copy the example file and adjust if your backend is elsewhere:
@@ -93,10 +150,18 @@ cp .env.example .env
 
 ```ini
 VITE_API_BASE_URL=http://localhost:8000
+VITE_GOOGLE_CLIENT_ID=your-client-id.apps.googleusercontent.com
 ```
 
-- The variable is read once, in `src/services/api.ts`. No URL is hardcoded in any component.
+- `VITE_API_BASE_URL` is read once, in `src/services/api.ts`. No URL is hardcoded in any component.
 - Defaults to `http://localhost:8000` if the variable is missing.
+- `VITE_GOOGLE_CLIENT_ID` is read once, in `src/components/GoogleSignIn.tsx`. Without it the navbar
+  shows **Sign-in not configured** and the rest of the app keeps working anonymously.
+- The client id is public configuration, not a secret. **No Google client secret exists in this app**
+  and none should ever be added: a browser bundle cannot keep one.
+- Google Cloud console needs the app origin as an **Authorized JavaScript origin**:
+  `http://localhost:5173` locally, and the deployed site origin in production. No redirect URI and no
+  client secret are needed for the ID-token flow.
 - `.env` is gitignored; `.env.example` is committed.
 - The backend must allow this app's origin in its own `CORS_ORIGINS` setting, otherwise the browser
   blocks every API call. Locally that is `http://localhost:5173`; in production it is the deployed
@@ -115,6 +180,7 @@ VITE_API_BASE_URL=http://localhost:8000
 | `npm run preview` | Serves the production build locally on port 4173 — **use this to check the real bundle** |
 | `npm run typecheck` | Type check only |
 | `npm run lint` | ESLint over all `.ts` / `.tsx` |
+| `npm test` | Node test runner over `tests/auth.test.ts` — no browser, no network, no extra dependency |
 
 Checking the production build locally:
 
@@ -157,6 +223,8 @@ src/
 ├─ pages/            one file per route
 ├─ routes/           lazy import map + preloader
 ├─ services/api.ts   the only place that talks HTTP
+├─ services/auth.ts  the ID token and the session id — memory only
+├─ hooks/            useReducedMotion, useAuth
 ├─ types/api.ts      response contracts
 └─ index.css         design tokens and shared component classes
 ```
@@ -199,12 +267,24 @@ form controls, and keyboard-operable menus and uploads.
 Set the Vercel project **Root Directory** to `Upgraded_frontend/website`. The rewrite is required:
 without it, a hard refresh on `/analyze` returns 404 because routing happens client-side.
 
+Set both variables in the Vercel project (Settings → Environment Variables), then redeploy: Vite
+inlines `VITE_*` values at build time, so a change only takes effect in a new build.
+
+| Variable | Value |
+|---|---|
+| `VITE_API_BASE_URL` | The deployed backend origin |
+| `VITE_GOOGLE_CLIENT_ID` | The same Web client id as local |
+
 ---
 
 ## Limitations (honest ones)
 
-- There is no account system, no saved history and no database. A refresh clears the current report;
-  chats live in the tab only (the backend keeps a conversation in memory for at most 30 idle minutes).
+- There is no saved history and no database. A refresh clears the current report; chats live in the
+  tab only (the backend keeps a conversation in memory for at most 30 idle minutes). Signing in
+  identifies the caller but does not store conversations.
+- Signing in does not gate the app by itself: the backend decides which routes need a token
+  (`AUTH_REQUIRE_FOR_CHAT`, `AUTH_REQUIRE_FOR_ANALYSIS`). The client always sends the token when it
+  has one, and reacts to a refusal.
 - Scanned or image-only PDFs extract poorly — text-based PDFs give the best results.
 - Long analyses can take up to a minute. The loading state shows elapsed time and honest activity
   labels, not a fake percentage, because the backend streams no progress.

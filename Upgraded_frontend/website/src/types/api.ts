@@ -97,6 +97,10 @@ export interface ChatResponse {
   youtube_links?: string[]
   /** Conversation handle to send with the next message (additive field). */
   session_id?: string
+  /** `u` when the reply belongs to a signed-in account, `s` when anonymous. */
+  session_scope?: string
+  /** False when earlier turns were not carried into this reply. */
+  history_preserved?: boolean
   detail?: string
   error?: string
 }

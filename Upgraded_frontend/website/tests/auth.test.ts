@@ -1,0 +1,266 @@
+import { beforeEach, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { AxiosError } from 'axios'
+import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
+import { ApiError, ApiService, isSessionScopeError, needsAuthorization } from '../src/services/api.ts'
+import {
+  completeSignIn,
+  getAccessToken,
+  getAuthState,
+  getSessionId,
+  resetAuthState,
+  setSessionId,
+  signOut,
+} from '../src/services/auth.ts'
+
+interface Reply {
+  status?: number
+  data?: unknown
+  headers?: Record<string, string>
+}
+
+/** A recording adapter: no network, and every request is inspectable. */
+function recorder(reply: Reply = {}) {
+  const calls: InternalAxiosRequestConfig[] = []
+
+  const adapter: AxiosAdapter = async (config) => {
+    calls.push(config)
+    const response: AxiosResponse = {
+      data: reply.data ?? {},
+      status: reply.status ?? 200,
+      statusText: reply.status && reply.status >= 400 ? 'Error' : 'OK',
+      headers: reply.headers ?? {},
+      config,
+    }
+
+    // An adapter settles the request itself; axios does not inspect the status
+    // of whatever the adapter returns.
+    if (response.status >= 400) {
+      throw new AxiosError(
+        `Request failed with status code ${response.status}`,
+        response.status >= 500 ? 'ERR_BAD_RESPONSE' : 'ERR_BAD_REQUEST',
+        config,
+        null,
+        response,
+      )
+    }
+
+    return response
+  }
+
+  return { adapter, calls }
+}
+
+function client(reply: Reply = {}) {
+  const { adapter, calls } = recorder(reply)
+  return { service: new ApiService({ adapter }), calls }
+}
+
+function headerOf(call: InternalAxiosRequestConfig, name: string): string | undefined {
+  const value = call.headers?.get?.(name)
+  return typeof value === 'string' ? value : undefined
+}
+
+beforeEach(() => {
+  resetAuthState()
+})
+
+test('the token is attached to exactly the four protected endpoints', () => {
+  assert.equal(needsAuthorization('/api/chat'), true)
+  assert.equal(needsAuthorization('/api/chat/clear'), true)
+  assert.equal(needsAuthorization('/classify/'), true)
+  assert.equal(needsAuthorization('/analyze/'), true)
+
+  assert.equal(needsAuthorization('/api/health'), false)
+  assert.equal(needsAuthorization('/'), false)
+  assert.equal(needsAuthorization('/classify'), false)
+  assert.equal(needsAuthorization(undefined), false)
+})
+
+test('a signed-out user makes protected requests without any credential', async () => {
+  const { service, calls } = client({ data: { response: 'hello', session_id: 's_abc' } })
+
+  await service.sendChatMessage('hi')
+
+  assert.equal(calls.length, 1)
+  assert.equal(headerOf(calls[0], 'Authorization'), undefined)
+  assert.equal(getAccessToken(), null)
+})
+
+test('a signed-in request carries the ID token as a bearer credential', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({ data: { response: 'hello' } })
+
+  await service.sendChatMessage('hi')
+
+  assert.equal(headerOf(calls[0], 'Authorization'), 'Bearer id-token-abc')
+})
+
+test('the health check never carries the token', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({ data: { status: 'online', name: 'CareerBuddy' } })
+
+  await service.checkHealth()
+
+  assert.equal(calls.length, 1)
+  assert.equal(headerOf(calls[0], 'Authorization'), undefined)
+})
+
+test('signing in discards the anonymous session id', () => {
+  setSessionId('s_' + 'a'.repeat(32))
+  const epoch = getAuthState().sessionEpoch
+
+  completeSignIn('id-token-abc')
+
+  assert.equal(getSessionId(), null)
+  assert.equal(getAuthState().status, 'signed-in')
+  assert.equal(getAuthState().sessionResetReason, 'sign-in')
+  assert.ok(getAuthState().sessionEpoch > epoch, 'the chat page must reset the transcript')
+})
+
+test('signing out clears the token, the session id and the transcript epoch', () => {
+  completeSignIn('id-token-abc')
+  setSessionId('u_' + 'b'.repeat(32))
+  const epoch = getAuthState().sessionEpoch
+
+  signOut()
+
+  assert.equal(getAccessToken(), null)
+  assert.equal(getSessionId(), null)
+  assert.equal(getAuthState().status, 'signed-out')
+  assert.ok(getAuthState().sessionEpoch > epoch)
+})
+
+test('switching account never reuses the previous account session', () => {
+  completeSignIn('token-account-a')
+  setSessionId('u_accountA')
+
+  signOut()
+  completeSignIn('token-account-b')
+
+  assert.equal(getAccessToken(), 'token-account-b')
+  assert.equal(getSessionId(), null)
+})
+
+test('an anonymous id is never sent once a token is present', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({ data: { response: 'hello' } })
+
+  await service.sendChatMessage('hi', false, 's_' + 'a'.repeat(32))
+
+  assert.equal(calls.length, 1)
+  assert.equal((calls[0].data as Record<string, unknown>).session_id, undefined)
+
+  // Clearing an anonymous conversation while signed in is not this account's
+  // business, so no request is made at all.
+  await service.clearChat('s_' + 'a'.repeat(32))
+  assert.equal(calls.length, 1)
+})
+
+test('a 401 clears the invalid token, requires sign-in and is not retried', async () => {
+  completeSignIn('expired-token')
+  const { service, calls } = client({
+    status: 401,
+    data: { detail: 'Your sign-in has expired. Please sign in again.', code: 'token_expired' },
+  })
+
+  await assert.rejects(
+    () => service.sendChatMessage('hi'),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.status, 401)
+      assert.equal(error.code, 'token_expired')
+      return true
+    },
+  )
+
+  assert.equal(calls.length, 1, 'the same token must never be retried')
+  assert.equal(getAccessToken(), null)
+  assert.equal(getAuthState().status, 'signed-out')
+  assert.equal(getAuthState().signInRequired, true)
+  assert.equal(getSessionId(), null)
+})
+
+test('a 401 for an anonymous caller asks for sign-in', async () => {
+  const { service } = client({
+    status: 401,
+    data: { detail: 'Sign-in is required for this action.', code: 'authentication_required' },
+  })
+
+  await assert.rejects(() => service.sendChatMessage('hi'))
+
+  assert.equal(getAuthState().signInRequired, true)
+  assert.equal(getAuthState().status, 'signed-out')
+})
+
+test('a 403 ownership mismatch drops the session and starts a fresh one', async () => {
+  completeSignIn('id-token-abc')
+  setSessionId('u_someoneElse')
+  const epoch = getAuthState().sessionEpoch
+  const { service } = client({
+    status: 403,
+    data: {
+      detail: 'This conversation belongs to a different account.',
+      code: 'session_owner_mismatch',
+    },
+  })
+
+  await assert.rejects(
+    () => service.sendChatMessage('hi', false, 'u_someoneElse'),
+    (error: unknown) => {
+      assert.ok(isSessionScopeError(error))
+      assert.equal((error as ApiError).code, 'session_owner_mismatch')
+      return true
+    },
+  )
+
+  assert.equal(getSessionId(), null)
+  assert.equal(getAuthState().sessionResetReason, 'scope-mismatch')
+  assert.ok(getAuthState().sessionEpoch > epoch)
+  assert.equal(getAccessToken(), 'id-token-abc', 'the credential itself was valid')
+})
+
+test('multipart uploads keep working and let the browser set the boundary', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({
+    data: { validation: { resume: true, job_role: 'backend_developer' } },
+  })
+
+  const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'resume.pdf', {
+    type: 'application/pdf',
+  })
+
+  await service.classifyDocument(file)
+
+  assert.equal(calls.length, 1)
+  assert.ok(calls[0].data instanceof FormData)
+  assert.equal(headerOf(calls[0], 'Authorization'), 'Bearer id-token-abc')
+
+  // The app must never set a multipart type by hand: a fixed value has no
+  // boundary, and the browser has to generate one.
+  const contentType = headerOf(calls[0], 'Content-Type') ?? ''
+  assert.ok(!contentType.includes('multipart/form-data'), 'multipart type was set by the app')
+})
+
+test('a misconfigured authentication service is not retried', async () => {
+  const { service, calls } = client({
+    status: 503,
+    data: { detail: 'Sign-in is unavailable.', code: 'authentication_misconfigured' },
+  })
+
+  const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46])], 'jd.pdf', {
+    type: 'application/pdf',
+  })
+
+  await assert.rejects(
+    () => service.classifyDocument(file),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiError)
+      assert.equal(error.code, 'authentication_misconfigured')
+      assert.equal(error.status, 503)
+      return true
+    },
+  )
+
+  assert.equal(calls.length, 1, 'a configuration error never succeeds on retry')
+})
