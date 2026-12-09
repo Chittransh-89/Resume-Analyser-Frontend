@@ -75,8 +75,9 @@ const AboutPage = () => {
                 build. The response is rendered in your browser.
               </p>
               <p>
-                There are no accounts and no server-side history in this app. A refresh clears the
-                current report, and conversations are held in the tab only.
+                Signing in with Google identifies you to the API on every request. There is no
+                profile database and no server-side history: a refresh clears the current report,
+                and conversations are held in the tab only.
               </p>
               <p className="text-muted">
                 If a request fails, the error is shown in place — nothing is retried silently beyond

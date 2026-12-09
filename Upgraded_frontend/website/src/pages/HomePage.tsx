@@ -274,8 +274,9 @@ const HomePage = () => {
               <h3 className="text-sm font-semibold text-ink">Where your files go</h3>
               <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted">
                 Documents are posted directly to the analysis backend you configure, and the
-                response is rendered in this browser. There is no account system and no
-                server-side history in this app, so a refresh clears the current report.
+                response is rendered in this browser. Signing in links your Google account to the
+                request, but there is still no server-side history here, so a refresh clears the
+                current report.
               </p>
               <Link
                 to="/about"

@@ -23,6 +23,53 @@ export type SessionResetReason =
   | 'scope-mismatch'
   | 'manual'
 
+/**
+ * The Google profile shown in the UI, read from the ID token's own claims.
+ *
+ * Display only. The backend never accepts a name, an email or a picture as
+ * proof of identity: it verifies the token itself and reads only what it
+ * checked. Nothing here is ever sent as an identity claim.
+ */
+export interface AuthAccount {
+  readonly name: string | null
+  readonly email: string | null
+  readonly picture: string | null
+}
+
+function displayString(value: unknown): string | null {
+  return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+/**
+ * Read the token's payload so the UI can greet the right person.
+ *
+ * The payload is *not* verified here — a browser cannot verify a signature, and
+ * this one does not try. Anything that matters is decided by the API from the
+ * same token, so a tampered payload could only change what this browser shows
+ * itself.
+ */
+function accountFromIdToken(token: string): AuthAccount | null {
+  const payload = token.split('.')[1]
+  if (!payload) return null
+
+  try {
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const claims = JSON.parse(atob(padded)) as Record<string, unknown>
+
+    const picture = displayString(claims.picture)
+
+    return {
+      name: displayString(claims.name) ?? displayString(claims.given_name),
+      email: displayString(claims.email),
+      // Only an https image is ever put in an <img src>.
+      picture: picture && /^https:\/\//i.test(picture) ? picture : null,
+    }
+  } catch {
+    return null
+  }
+}
+
 export interface AuthState {
   readonly status: AuthStatus
   /** Neutral message for the user (for example "your sign-in expired"). */
@@ -34,6 +81,8 @@ export interface AuthState {
   /** Increments every time the conversation must be dropped. */
   readonly sessionEpoch: number
   readonly sessionResetReason: SessionResetReason | null
+  /** Google profile claims of the signed-in caller, for display only. */
+  readonly account: AuthAccount | null
 }
 
 const INITIAL: AuthState = {
@@ -43,6 +92,7 @@ const INITIAL: AuthState = {
   signInRequired: false,
   sessionEpoch: 0,
   sessionResetReason: null,
+  account: null,
 }
 
 /** The Google ID token. Memory only. Never logged, never rendered. */
@@ -123,6 +173,7 @@ export function completeSignIn(token: string): void {
     signInRequired: false,
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-in',
+    account: accountFromIdToken(next),
   })
 }
 
@@ -136,6 +187,7 @@ export function failSignIn(message: string): void {
     status: 'auth-error',
     error: message,
     notice: null,
+    account: null,
   })
 }
 
@@ -154,6 +206,7 @@ export function signOut(): void {
     signInRequired: false,
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-out',
+    account: null,
   })
 }
 
@@ -171,6 +224,7 @@ export function requireSignIn(message: string): void {
     signInRequired: true,
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-in-required',
+    account: null,
   })
 }
 

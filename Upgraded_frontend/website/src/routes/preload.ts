@@ -3,6 +3,8 @@ export const pageImports = {
   classify: () => import('../pages/ClassifyPage'),
   advisor: () => import('../pages/AdvisorPage'),
   about: () => import('../pages/AboutPage'),
+  login: () => import('../pages/LoginPage'),
+  signup: () => import('../pages/SignUpPage'),
 } as const
 
 export type PageKey = keyof typeof pageImports

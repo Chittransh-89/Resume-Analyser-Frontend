@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link, NavLink } from 'react-router-dom'
 import { BackendStatus } from './BackendStatus'
-import GoogleSignIn from './GoogleSignIn'
+import AccountMenu from './AccountMenu'
 import { Menu, X } from './icons'
 import { preloadPage, type PageKey } from '../routes/preload'
 
@@ -69,7 +69,7 @@ const Navbar = () => {
         </ul>
 
         <div className="hidden items-center gap-3 md:flex">
-          <GoogleSignIn />
+          <AccountMenu />
           <BackendStatus />
           <Link
             to="/analyze"
@@ -121,7 +121,7 @@ const Navbar = () => {
               Analyze a resume
             </Link>
             <div className="mt-3 px-1">
-              <GoogleSignIn />
+              <AccountMenu />
             </div>
             <div className="mt-3 px-1">
               <BackendStatus />

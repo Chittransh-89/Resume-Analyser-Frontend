@@ -1,12 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { beginSignIn, completeSignIn, failSignIn, signOut } from '../services/auth'
-import { useAuth } from '../hooks/useAuth'
+import { beginSignIn, completeSignIn, failSignIn } from '../services/auth'
+import { loadGoogleIdentity } from '../services/google'
 
 /**
  * Google Sign-In, using Google Identity Services and the ID-token flow.
  *
- * Only `VITE_GOOGLE_CLIENT_ID` is used. It is a public value: it names the
- * OAuth client, it is not a credential, and no client secret exists in a
+ * Only `VITE_GOOGLE_CLIENT_ID` is used. It is public configuration: it names
+ * the OAuth client, it is not a credential, and no client secret exists in a
  * browser app. The token that comes back is kept in memory by
  * `src/services/auth.ts` and is never written to storage.
  *
@@ -15,43 +15,27 @@ import { useAuth } from '../hooks/useAuth'
  * verifies it itself.
  */
 
-const GIS_SRC = 'https://accounts.google.com/gsi/client'
-
 // Read once. Vite inlines this at build time.
 const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
 
-let scriptPromise: Promise<void> | null = null
-
-function loadGoogleIdentity(): Promise<void> {
-  if (window.google?.accounts?.id) return Promise.resolve()
-
-  if (!scriptPromise) {
-    scriptPromise = new Promise<void>((resolve, reject) => {
-      const script = document.createElement('script')
-      script.src = GIS_SRC
-      script.async = true
-      script.defer = true
-      script.onload = () => resolve()
-      script.onerror = () => {
-        scriptPromise = null
-        reject(new Error('Google sign-in could not be loaded. Check the connection and retry.'))
-      }
-      document.head.appendChild(script)
-    })
-  }
-
-  return scriptPromise
+interface GoogleSignInProps {
+  size?: 'large' | 'medium'
+  text?: 'signin_with' | 'signup_with' | 'continue_with'
+  theme?: 'outline' | 'filled_black'
+  width?: number
 }
 
-const GoogleSignIn = () => {
-  const { status, error } = useAuth()
+const GoogleSignIn = ({
+  size = 'large',
+  text = 'signin_with',
+  theme = 'outline',
+  width = 300,
+}: GoogleSignInProps) => {
   const holderRef = useRef<HTMLDivElement>(null)
   const [scriptError, setScriptError] = useState('')
 
-  const signedIn = status === 'signed-in'
-
   useEffect(() => {
-    if (!clientId || signedIn) return
+    if (!clientId) return
 
     let cancelled = false
 
@@ -81,11 +65,12 @@ const GoogleSignIn = () => {
         holder.replaceChildren()
         gis.renderButton(holder, {
           type: 'standard',
-          theme: 'outline',
-          size: 'medium',
-          text: 'signin_with',
+          theme,
+          size,
+          text,
           shape: 'pill',
           logo_alignment: 'left',
+          width,
         })
       })
       .catch((reason: unknown) => {
@@ -98,49 +83,28 @@ const GoogleSignIn = () => {
     return () => {
       cancelled = true
     }
-  }, [signedIn])
-
-  const handleSignOut = () => {
-    try {
-      // Stops Google from pre-selecting this account on the next visit.
-      window.google?.accounts.id.disableAutoSelect()
-    } catch {
-      // The library may be absent (offline, blocked script). Signing out is
-      // local state, so it must still happen.
-    }
-    signOut()
-  }
+  }, [size, text, theme, width])
 
   if (!clientId) {
     return (
-      <span
-        className="tag"
-        title="Set VITE_GOOGLE_CLIENT_ID in .env for local work, and in the Vercel project for the deployed build."
-      >
-        Sign-in not configured
-      </span>
-    )
-  }
-
-  if (signedIn) {
-    return (
-      <button
-        type="button"
-        className="btn btn-secondary min-h-[38px] px-3 py-1.5 text-sm"
-        onClick={handleSignOut}
-        title="Sign out and forget this conversation"
-      >
-        Sign out
-      </button>
+      <div className="rounded-lg border border-warn/30 bg-warn/10 px-4 py-3 text-sm text-warn" role="alert">
+        <p className="font-semibold">Sign-in is not configured.</p>
+        <p className="mt-1 text-warn/90">
+          Set <code className="text-xs">VITE_GOOGLE_CLIENT_ID</code> in this project&apos;s
+          environment, then rebuild.
+        </p>
+      </div>
     )
   }
 
   return (
-    <div className="flex flex-col items-start gap-1">
-      <div ref={holderRef} className="min-h-[32px]" />
-      {scriptError && <p className="text-[11px] text-bad">{scriptError}</p>}
-      {status === 'signing-in' && <p className="text-[11px] text-muted">Signing in…</p>}
-      {status === 'auth-error' && error && <p className="text-[11px] text-bad">{error}</p>}
+    <div>
+      <div ref={holderRef} className="min-h-[44px]" />
+      {scriptError && (
+        <p className="mt-2 text-sm text-bad" role="alert">
+          {scriptError}
+        </p>
+      )}
     </div>
   )
 }
