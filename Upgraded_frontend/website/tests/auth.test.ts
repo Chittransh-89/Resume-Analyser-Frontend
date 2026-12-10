@@ -1,8 +1,16 @@
 import { beforeEach, test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import { AxiosError } from 'axios'
 import type { AxiosAdapter, AxiosResponse, InternalAxiosRequestConfig } from 'axios'
-import { ApiError, ApiService, isSessionScopeError, needsAuthorization } from '../src/services/api.ts'
+import {
+  ApiError,
+  ApiService,
+  PROTECTED_PATHS,
+  isSessionScopeError,
+  needsAuthorization,
+} from '../src/services/api.ts'
 import {
   completeSignIn,
   getAccessToken,
@@ -12,6 +20,16 @@ import {
   setSessionId,
   signOut,
 } from '../src/services/auth.ts'
+import { resolveAuthDestination } from '../src/services/authRoutes.ts'
+import {
+  clearSignedInBefore,
+  hasSignedInBefore,
+  markSignedInBefore,
+  SESSION_MARKER_KEY,
+} from '../src/services/sessionMarker.ts'
+
+const source = (relativePath: string) =>
+  readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), 'utf8')
 
 interface Reply {
   status?: number
@@ -65,16 +83,131 @@ beforeEach(() => {
   resetAuthState()
 })
 
-test('the token is attached to exactly the four protected endpoints', () => {
-  assert.equal(needsAuthorization('/api/chat'), true)
-  assert.equal(needsAuthorization('/api/chat/clear'), true)
-  assert.equal(needsAuthorization('/classify/'), true)
-  assert.equal(needsAuthorization('/analyze/'), true)
+test('the token is attached to exactly the listed protected endpoints', () => {
+  // The saved-chat routes are protected too: the backend is owner-scoped there
+  // and has no anonymous partition for them.
+  assert.deepEqual([...PROTECTED_PATHS], [
+    '/api/chat',
+    '/api/chat/clear',
+    '/classify/',
+    '/analyze/',
+    '/api/chats',
+    '/api/chats/get',
+    '/api/chats/create',
+    '/api/chats/rename',
+    '/api/chats/delete',
+  ])
+
+  for (const path of PROTECTED_PATHS) assert.equal(needsAuthorization(path), true, path)
 
   assert.equal(needsAuthorization('/api/health'), false)
   assert.equal(needsAuthorization('/'), false)
   assert.equal(needsAuthorization('/classify'), false)
   assert.equal(needsAuthorization(undefined), false)
+})
+
+test('every saved-chat call carries the ID token', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({ data: { chats: [], durable: false } })
+
+  await service.listChats()
+  await service.openChat('c_' + 'a'.repeat(20))
+  await service.createChat()
+  await service.renameChat('c_' + 'a'.repeat(20), 'Renamed')
+  await service.deleteChat('c_' + 'a'.repeat(20))
+
+  assert.equal(calls.length, 5)
+  for (const call of calls) {
+    assert.equal(headerOf(call, 'Authorization'), 'Bearer id-token-abc', call.url)
+  }
+})
+
+test('a 503 never clears the token or signs the user out', async () => {
+  for (const code of ['authentication_misconfigured', 'authentication_unavailable']) {
+    resetAuthState()
+    completeSignIn('id-token-abc')
+    const { service } = client({ status: 503, data: { detail: 'not now', code } })
+
+    await assert.rejects(
+      () => service.listChats(),
+      (error: unknown) => {
+        assert.ok(error instanceof ApiError)
+        assert.equal(error.status, 503)
+        assert.equal(error.code, code)
+        return true
+      },
+    )
+
+    assert.equal(getAccessToken(), 'id-token-abc', 'the credential is still good')
+    assert.equal(getAuthState().status, 'signed-in', 'a server fault is not a sign-out')
+    assert.equal(getAuthState().signInRequired, false)
+  }
+})
+
+test('sign-in from any entry point returns to that same page', () => {
+  for (const page of ['/analyze', '/classify', '/advisor', '/advisor?chat=c_1']) {
+    assert.equal(resolveAuthDestination(page), page)
+  }
+  // No usable destination, or the auth pages themselves: the Advisor.
+  assert.equal(resolveAuthDestination(undefined), '/advisor')
+  assert.equal(resolveAuthDestination('/login'), '/advisor')
+  assert.equal(resolveAuthDestination('https://evil.example/'), '/advisor')
+})
+
+test('every page reads one shared auth state, and the guarded pages wait for it', () => {
+  const app = source('../src/App.tsx')
+  // The three feature pages cannot render before a verified caller exists.
+  for (const page of ['AnalyzePage', 'ClassifyPage', 'AdvisorPage']) {
+    assert.match(app, new RegExp(`guarded\\(<${page} />\\)`), page)
+  }
+
+  // One store, read through one hook: no page keeps its own token or status.
+  assert.match(source('../src/components/RequireAuth.tsx'), /useAuth/)
+  for (const page of ['AdvisorPage', 'LoginPage', 'SignUpPage']) {
+    const text = source(`../src/pages/${page}.tsx`)
+    assert.match(text, /from '\.\.\/hooks\/useAuth'/, page)
+    assert.ok(!text.includes('localStorage'), `${page} must not store a credential`)
+    assert.ok(!text.includes('sessionStorage'), `${page} must not store a credential`)
+  }
+})
+
+test('a reload restores only for a browser that signed in before', async () => {
+  const { startSessionRestore, RESTORE_TIMEOUT_MS } = await import('../src/services/session.ts')
+
+  // The wait must outlast a cold load of the Google script, or a real restore is
+  // cut off before Google can answer.
+  assert.ok(RESTORE_TIMEOUT_MS >= 8000, 'the restore wait must not be shorter than 8 s')
+
+  // No marker in this process: nothing is fetched and nobody is signed in.
+  startSessionRestore()
+  assert.equal(getAuthState().status, 'signed-out')
+  assert.equal(getAccessToken(), null)
+})
+
+test('the "signed in before" marker is one boolean that is written, read and cleared', () => {
+  const values = new Map<string, string>()
+  const fakeStorage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => void values.set(key, value),
+    removeItem: (key: string) => void values.delete(key),
+  }
+
+  Object.defineProperty(globalThis, 'window', {
+    value: { localStorage: fakeStorage },
+    configurable: true,
+  })
+
+  try {
+    assert.equal(hasSignedInBefore(), false)
+    markSignedInBefore()
+    assert.equal(values.get(SESSION_MARKER_KEY), '1')
+    assert.equal(hasSignedInBefore(), true)
+    clearSignedInBefore()
+    assert.equal(hasSignedInBefore(), false)
+    assert.equal(values.size, 0, 'nothing else may be stored')
+  } finally {
+    Reflect.deleteProperty(globalThis, 'window')
+  }
 })
 
 test('a signed-out user makes protected requests without any credential', async () => {

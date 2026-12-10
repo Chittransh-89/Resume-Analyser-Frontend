@@ -10,13 +10,21 @@ const GIS_SRC = 'https://accounts.google.com/gsi/client'
 
 let scriptPromise: Promise<void> | null = null
 
+// Vite injects `import.meta.env` at build time. It is absent in a plain Node
+// run and in any host that does not provide it, so it is read defensively: an
+// undefined object must mean "not configured", never a crash before the first
+// render.
+const viteEnv = (import.meta as ImportMeta & {
+  readonly env?: Record<string, string | undefined>
+}).env
+
 /**
  * The public OAuth client id. It names the client; it is not a credential, and
  * no client secret exists in a browser app. Empty when the deployment has not
  * configured one.
  */
 export function googleClientId(): string {
-  return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
+  return (viteEnv?.VITE_GOOGLE_CLIENT_ID ?? '').trim()
 }
 
 export function loadGoogleIdentity(): Promise<void> {
@@ -105,8 +113,10 @@ export function requestSilentCredential(timeoutMs = 4000): Promise<string | null
         })
 
         gis.prompt((notification) => {
-          // "Not displayed" and "skipped" both mean: no silent credential.
-          if (notification?.isNotDisplayed?.() || notification?.isSkippedMoment?.()) {
+          // "Not displayed" means Google will not answer, so waiting is pointless.
+          // "Skipped" does not: One Tap was dismissed, but an automatic-selection
+          // credential can still arrive, so only the timer ends that case.
+          if (notification?.isNotDisplayed?.()) {
             finish(null)
           }
         })

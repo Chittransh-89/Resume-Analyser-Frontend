@@ -202,6 +202,19 @@ test('a new chat becomes the open chat and the first turn titles it', async () =
   assert.equal(state.sending, false)
 })
 
+test('a new chat with no signed-in account says so instead of doing nothing', async () => {
+  // No sign-in: the store has no owner, so the request could only be refused.
+  // Publishing an error is what stops the button from looking dead.
+  const fake = makeTransport(seeded())
+  setChatTransport(fake.transport)
+
+  const id = await createChat()
+
+  assert.equal(id, null)
+  assert.match(String(getChatsState().error), /sign-in has ended/i)
+  assert.equal(getChatsState().activeChatId, null)
+})
+
 test('a failed turn is rolled back instead of looking saved', async () => {
   signInAs('user-a')
   const fake = makeTransport(seeded())

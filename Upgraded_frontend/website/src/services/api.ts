@@ -37,6 +37,30 @@ const baseURL = ((viteEnv?.VITE_API_BASE_URL ?? '') || DEFAULT_BASE_URL).replace
 export const apiBaseUrl = baseURL
 
 /**
+ * A build mistake the browser can see for itself.
+ *
+ * A deployed page that still points the API at `localhost` sends every request
+ * to the visitor's own computer. Each call then fails with "cannot reach the
+ * backend", which looks like a server outage but is one missing build-time
+ * variable. Nothing on the page said so, so the failure looked like a broken
+ * button. This notice names it, and the layout shows it.
+ */
+export const apiConfigurationNotice: string | null = (() => {
+  if (typeof window === 'undefined') return null
+
+  const LOOPBACK = ['localhost', '127.0.0.1', '[::1]', '::1']
+  if (LOOPBACK.includes(window.location.hostname)) return null
+
+  try {
+    const api = new URL(baseURL, window.location.href)
+    if (!LOOPBACK.includes(api.hostname)) return null
+    return `This deployment calls the API at ${api.origin}, which only exists on the machine that built it. Set VITE_API_BASE_URL to the public API address in the hosting settings, then redeploy.`
+  } catch {
+    return null
+  }
+})()
+
+/**
  * The only endpoints that accept a bearer token. Everything else — health in
  * particular — stays anonymous, so the token is attached by path and never by
  * a blanket "add to every request" rule.

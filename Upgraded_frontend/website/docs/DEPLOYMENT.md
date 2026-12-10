@@ -15,7 +15,7 @@ and there is no client secret anywhere in this app.
 
 | Variable | Example | Meaning |
 |---|---|---|
-| `VITE_API_BASE_URL` | `https://careerbuddy-api.vercel.app` | base URL of the FastAPI backend. Default when unset: `http://localhost:8000` |
+| `VITE_API_BASE_URL` | `https://resume-backend-rho-nine.vercel.app` (the value the deployed frontend actually uses, read from its bundle on 2026-12-11) | base URL of the FastAPI backend. Default when unset: `http://localhost:8000` |
 | `VITE_GOOGLE_CLIENT_ID` | `9343…apps.googleusercontent.com` | the OAuth **Web** client id used by Google Identity Services |
 
 Rules:
@@ -100,7 +100,7 @@ tested in a browser.
 | Build | `npm run build` exits 0 |
 | Host loads the app | `/` renders, no console errors |
 | Assets | one `index-*.js`, lazy chunks per page, Tailwind CSS |
-| Backend URL | `GET <VITE_API_BASE_URL>/api/health` answers JSON from a browser |
+| Backend URL | `GET <VITE_API_BASE_URL>/api/health` answers JSON. The deployed pair is `resume-analyser-frontend-nine.vercel.app` → `resume-backend-rho-nine.vercel.app`, verified `200` on 2026-12-11 |
 | Navbar badge | reads **Online — ready** |
 | Sign-in | the Google button appears and returns a token (needs an authorised origin) |
 | Protected route | `/advisor` renders while signed in |
@@ -117,6 +117,7 @@ correct; the backend deployment is not configured. See the backend
 | Symptom | Cause | Fix |
 |---|---|---|
 | "Cannot reach the backend at …" | wrong `VITE_API_BASE_URL`, backend asleep, or CORS refused | check the URL, wake the backend, check `CORS_ORIGINS` on the backend |
+| a red bar says the API address "only exists on the machine that built it" | the deployed bundle still points at `localhost`, because `VITE_API_BASE_URL` was not set in the hosting settings | set it to the public API URL in the hosting settings, then redeploy |
 | "The backend returned an HTML page instead of JSON" | a host is serving a 404 page for the API path | check the base URL |
 | navbar badge stays **Offline** | health request failing | open `/api/health` directly |
 | sign-in button does not appear | missing `VITE_GOOGLE_CLIENT_ID`, or the origin is not authorised | set the variable, add the origin, rebuild |

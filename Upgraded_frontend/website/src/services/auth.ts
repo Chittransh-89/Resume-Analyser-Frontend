@@ -201,11 +201,13 @@ export function beginRestore(): void {
 
 /**
  * The silent request finished without a token (no Google session, no consent, or
- * a blocked prompt). Not an error: the visitor simply signs in again.
+ * a blocked prompt). Not an error: the visitor simply signs in again — but a
+ * reload that silently drops a session needs one sentence of explanation, or it
+ * looks like the app forgot who they were for no reason.
  */
-export function finishRestore(): void {
+export function finishRestore(notice: string | null = null): void {
   if (state.status !== 'restoring') return
-  publish({ status: 'signed-out' })
+  publish({ status: 'signed-out', notice })
 }
 
 /**

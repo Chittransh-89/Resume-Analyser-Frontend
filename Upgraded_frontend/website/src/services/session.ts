@@ -22,8 +22,18 @@ import { beginRestore, completeSignIn, finishRestore, getAuthState } from './aut
 import { googleClientId, requestSilentCredential } from './google.ts'
 import { hasSignedInBefore, markSignedInBefore } from './sessionMarker.ts'
 
-/** How long a first render waits for a silent credential before giving up. */
-export const RESTORE_TIMEOUT_MS = 4000
+/**
+ * How long a first render waits for a silent credential before giving up.
+ *
+ * Eight seconds, not four: a reload with a cold cache loads the Google script
+ * first, and a prompt asked for before that script is ready is dropped without
+ * an answer. Four seconds cut real restores off.
+ */
+export const RESTORE_TIMEOUT_MS = 8000
+
+/** Said once, on the login page, when a reload could not bring a session back. */
+export const RESTORE_FAILED_NOTICE =
+  'Your saved sign-in could not be restored automatically. Sign in again to open your chats.'
 
 /**
  * Start the restore decision synchronously, then finish it in the background.
@@ -47,11 +57,12 @@ export function startSessionRestore(): void {
         completeSignIn(token)
         return
       }
-      finishRestore()
+      finishRestore(RESTORE_FAILED_NOTICE)
     })
     .catch(() => {
-      // A blocked script or a rejected prompt is a normal outcome, not an error.
-      finishRestore()
+      // A blocked script or a rejected prompt is a normal outcome, not an error,
+      // but the user still needs to know why the session went away.
+      finishRestore(RESTORE_FAILED_NOTICE)
     })
 }
 

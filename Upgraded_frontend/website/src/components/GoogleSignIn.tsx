@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { beginSignIn, completeSignIn, failSignIn } from '../services/auth'
-import { loadGoogleIdentity } from '../services/google'
+import { googleClientId, loadGoogleIdentity } from '../services/google'
 import { rememberSignedInBrowser } from '../services/session'
 
 /**
@@ -16,8 +16,8 @@ import { rememberSignedInBrowser } from '../services/session'
  * verifies it itself.
  */
 
-// Read once. Vite inlines this at build time.
-const clientId = (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
+// Read once, through the one accessor that copes with a missing `import.meta.env`.
+const clientId = googleClientId()
 
 interface GoogleSignInProps {
   size?: 'large' | 'medium'

@@ -163,23 +163,21 @@ const AdvisorPage = () => {
     }
   }
 
+  // The same two answers as the navbar badge: the backend either answers or it
+  // does not. No "starting up" state that can quietly turn into "offline".
   const statusTone =
     backendStatus === 'online'
       ? 'bg-good'
-      : backendStatus === 'warming'
-        ? 'bg-warn'
-        : backendStatus === 'checking'
-          ? 'bg-muted-2'
-          : 'bg-bad'
+      : backendStatus === 'checking'
+        ? 'bg-muted-2'
+        : 'bg-bad'
 
   const statusText =
     backendStatus === 'online'
-      ? 'Online — ready'
-      : backendStatus === 'warming'
-        ? 'Models warming'
-        : backendStatus === 'checking'
-          ? 'Checking backend'
-          : 'Offline'
+      ? 'Online'
+      : backendStatus === 'checking'
+        ? 'Checking…'
+        : 'Offline'
 
   const messages: ChatTurn[] = activeChat?.messages ?? []
   const title = activeChat?.title ?? 'CareerBuddy'

@@ -183,15 +183,15 @@ const AnalyzePage = () => {
                   </li>
                 ))}
               </ul>
-              {backendStatus !== 'online' && (
+              {backendStatus === 'offline' && (
                 <div
                   className="mt-6 flex items-start gap-3 rounded-lg border border-bad/30 bg-bad/10 p-4"
                   role="alert"
                 >
                   <AlertTriangle size={18} className="mt-0.5 shrink-0 text-bad" />
                   <p className="text-sm leading-relaxed text-ink-soft">
-                    The analysis backend is not reporting ready, so an upload will likely fail.
-                    Start it, then use the status badge in the header to re-check.
+                    The backend is offline, so an upload will fail. Start it, then use the
+                    status badge in the header to check again.
                   </p>
                 </div>
               )}

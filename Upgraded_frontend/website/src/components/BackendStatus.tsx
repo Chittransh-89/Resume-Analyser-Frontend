@@ -9,8 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { healthService } from '../services/api'
-
-type BackendState = 'checking' | 'online' | 'warming' | 'not-ready' | 'offline'
+import { interpretHealth, type BackendState } from '../services/health'
 
 interface BackendStatusValue {
   status: BackendState
@@ -24,11 +23,12 @@ const BackendStatusContext = createContext<BackendStatusValue>({
   refresh: () => undefined,
 })
 
+// Two answers, and "Checking…" only until the first answer arrives. There is no
+// in-between state: a backend that answers is online, and one that does not is
+// offline, so the badge cannot say "nearly" and then take it back.
 const STATUS_LABELS: Record<BackendState, string> = {
   checking: 'Checking…',
   online: 'Online',
-  warming: 'Starting up',
-  'not-ready': 'Not ready',
   offline: 'Offline',
 }
 
@@ -36,34 +36,13 @@ const STATUS_LABELS: Record<BackendState, string> = {
 const PILL_CLASS: Record<BackendState, string> = {
   checking: 'border-line bg-surface-2 text-ink-soft',
   online: 'border-good/40 bg-good/10 text-good',
-  warming: 'border-warn/40 bg-warn/10 text-warn',
-  'not-ready': 'border-bad/40 bg-bad/10 text-bad',
   offline: 'border-bad/40 bg-bad/10 text-bad',
 }
 
 const DOT_CLASS: Record<BackendState, string> = {
   checking: 'bg-muted-2 animate-pulse',
   online: 'bg-good',
-  warming: 'bg-warn animate-pulse',
-  'not-ready': 'bg-bad',
   offline: 'bg-bad',
-}
-
-/**
- * A reachable URL is not the same as a working backend. Green requires the
- * payload to be this API's own shape: a `name` field (which a generic mock or a
- * different service on the port will not return), `status: "online"`, and
- * `brain_loaded === true` as a real boolean.
- */
-function interpretHealth(payload: unknown): BackendState {
-  if (!payload || typeof payload !== 'object') return 'not-ready'
-
-  const record = payload as Record<string, unknown>
-  if (typeof record.name !== 'string' || record.name.trim() === '') return 'not-ready'
-  if (record.status !== 'online') return 'not-ready'
-  if (record.brain_loaded !== true) return 'warming'
-
-  return 'online'
 }
 
 export function useBackendStatus() {

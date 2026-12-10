@@ -1,4 +1,5 @@
 import { BackendStatusProvider } from './BackendStatus'
+import { apiConfigurationNotice } from '../services/api'
 import Navbar from './Navbar'
 import Footer from './Footer'
 import RouteTransition from './RouteTransition'
@@ -14,6 +15,14 @@ const Layout = () => {
           Skip to content
         </a>
         <Navbar />
+        {apiConfigurationNotice && (
+          <div
+            className="border-b border-bad/30 bg-bad/10 px-4 py-2 text-center text-xs text-bad"
+            role="alert"
+          >
+            {apiConfigurationNotice}
+          </div>
+        )}
         <main id="main" className="flex-1 pt-16">
           <RouteTransition />
         </main>

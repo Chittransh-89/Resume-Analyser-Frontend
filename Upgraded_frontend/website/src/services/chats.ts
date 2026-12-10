@@ -252,7 +252,15 @@ export async function openChat(chatId: string): Promise<void> {
 }
 
 export async function createChat(): Promise<string | null> {
-  if (!adoptOwner()) return null
+  if (!adoptOwner()) {
+    // Without a verified subject the request could only be refused, and doing
+    // nothing at all made the button look broken. Say why instead.
+    publish({
+      status: 'error',
+      error: 'Your sign-in has ended, so a new chat cannot be saved. Sign in again.',
+    })
+    return null
+  }
 
   try {
     const data = await transport.create()
