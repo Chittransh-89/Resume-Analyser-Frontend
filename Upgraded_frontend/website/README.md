@@ -6,6 +6,14 @@ skill gaps, rewrites weak bullets, and answers career questions in a chat adviso
 This repository folder contains **only the frontend**. It talks to a separate FastAPI backend
 whose base URL is configurable through an environment variable.
 
+**Technical documentation lives in [`docs/`](docs/):** start with
+[`docs/README.md`](docs/README.md) for a plain-English overview and the document index.
+Architecture: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Sign-in and session restore:
+[`docs/AUTH.md`](docs/AUTH.md). The chat screen: [`docs/CHAT.md`](docs/CHAT.md).
+Configuration and Vercel: [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md). Tests:
+[`docs/TESTING.md`](docs/TESTING.md). Why each choice was made:
+[`docs/DECISIONS.md`](docs/DECISIONS.md).
+
 ---
 
 ## Tech stack, and why each piece is here

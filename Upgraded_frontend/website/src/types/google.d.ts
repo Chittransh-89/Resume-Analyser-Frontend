@@ -21,6 +21,19 @@ interface GoogleIdConfiguration {
   cancel_on_tap_outside?: boolean
 }
 
+/**
+ * What Google reports about a prompt(). Only the two "nothing was shown"
+ * answers are used: they mean there is no silent credential, which is the
+ * normal outcome for a browser Google no longer recognises.
+ */
+interface GooglePromptNotification {
+  isNotDisplayed?: () => boolean
+  isSkippedMoment?: () => boolean
+  isDisplayed?: () => boolean
+  getNotDisplayedReason?: () => string
+  getSkippedReason?: () => string
+}
+
 interface GoogleButtonConfiguration {
   type?: 'standard' | 'icon'
   theme?: 'outline' | 'filled_blue' | 'filled_black'
@@ -36,6 +49,11 @@ interface GoogleIdentityServices {
     id: {
       initialize(config: GoogleIdConfiguration): void
       renderButton(parent: HTMLElement, options: GoogleButtonConfiguration): void
+      /**
+       * Ask for a credential with no UI. With `auto_select: true` it returns one
+       * silently when Google can; otherwise the callback reports why not.
+       */
+      prompt(momentListener?: (notification: GooglePromptNotification) => void): void
       disableAutoSelect(): void
       cancel(): void
     }

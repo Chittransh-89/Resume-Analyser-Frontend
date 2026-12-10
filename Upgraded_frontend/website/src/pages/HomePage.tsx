@@ -275,8 +275,8 @@ const HomePage = () => {
               <p className="mt-1.5 max-w-3xl text-sm leading-relaxed text-muted">
                 Documents are posted directly to the analysis backend you configure, and the
                 response is rendered in this browser. Signing in links your Google account to the
-                request, but there is still no server-side history here, so a refresh clears the
-                current report.
+                request. An analysis report is not stored, so a refresh clears it; Advisor chats
+                are saved to your account.
               </p>
               <Link
                 to="/about"

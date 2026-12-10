@@ -10,13 +10,24 @@ import { useAuth } from '../hooks/useAuth'
  * that could not be submitted, and sends them back to the page they asked for
  * after signing in.
  *
- * A signed-in token lives in memory, so a full page reload is signed out by
- * design and lands on the login page. That is the honest behaviour for a token
- * that is never written to storage.
+ * A reload starts with `restoring` while Google is asked for a fresh token, so
+ * this waits instead of redirecting: a redirect on the way to a session that is
+ * about to exist would look like a sign-out.
  */
 const RequireAuth = ({ children }: { children: ReactNode }) => {
   const { status } = useAuth()
   const location = useLocation()
+
+  if (status === 'restoring') {
+    return (
+      <div className="shell flex min-h-[60dvh] items-center justify-center py-16">
+        <p className="flex items-center gap-2 text-sm text-muted" role="status">
+          <span className="h-2 w-2 animate-pulse rounded-full bg-cyan" aria-hidden="true" />
+          Restoring your sign-in…
+        </p>
+      </div>
+    )
+  }
 
   if (status !== 'signed-in') {
     return (

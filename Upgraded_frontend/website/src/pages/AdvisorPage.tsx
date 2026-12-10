@@ -1,29 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { marked } from 'marked'
 import PageShell from '../components/layout/PageShell'
-import PageHeader from '../components/layout/PageHeader'
+import ChatSidebar, { ChatSidebarDrawer } from '../components/chat/ChatSidebar'
 import { useBackendStatus } from '../components/BackendStatus'
-import { ApiError, chatService, getErrorMessage, isSessionScopeError } from '../services/api'
-import { getSessionId, setSessionId } from '../services/auth'
 import { useAuth } from '../hooks/useAuth'
-import type { ChatResponse } from '../types/api'
-import { Chat, Search, Send, Trash } from '../components/icons'
+import { useChats } from '../hooks/useChats'
+import { getErrorMessage } from '../services/api'
+import {
+  createChat,
+  loadChats,
+  openChat,
+  sendChatMessage,
+  type ChatTurn,
+} from '../services/chats'
+import { Chat, Menu, Plus, Send } from '../components/icons'
 
-interface ChatMeta {
-  usedWebSearch?: boolean
-  googleLinks?: string[]
-  youtubeLinks?: string[]
-  /** False when the backend did not carry earlier turns into this reply. */
-  historyPreserved?: boolean
-}
-
-interface ChatMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-  createdAt: Date
-  meta?: ChatMeta
-}
+/**
+ * The Advisor: a chat list on the left, one conversation on the right.
+ *
+ * The list and the transcript come from the API, under the verified account, so
+ * a reload shows the same chats and the sidebar order is the same. Nothing is
+ * kept in browser storage.
+ *
+ * The page never starts as an empty chat box: it opens the newest chat, and when
+ * there is no chat at all it explains how to start one.
+ */
 
 const SUGGESTIONS = [
   'How do I become a frontend developer?',
@@ -32,39 +33,8 @@ const SUGGESTIONS = [
   'Free resources to learn Python',
 ]
 
-const WELCOME_MESSAGE: ChatMessage = {
-  id: 'welcome',
-  role: 'assistant',
-  createdAt: new Date(),
-  content: `I'm **CareerBuddy**, the career advisor for this workspace.
-
-Ask me about:
-
-- Career paths (frontend, backend, AI/ML, DevOps)
-- Learning roadmaps and free resources
-- Skills required for a role
-- Interview preparation
-
-Type your question below.`,
-}
-
-let messageCounter = 0
-
-function nextMessageId() {
-  messageCounter += 1
-  return `msg-${Date.now()}-${messageCounter}`
-}
-
-function isHttpUrl(value: string) {
-  return typeof value === 'string' && /^https?:\/\//i.test(value.trim())
-}
-
 function escapeHtml(value: string) {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function isInvalidSessionError(error: unknown) {
-  return error instanceof ApiError && error.status === 422
 }
 
 function sanitizeHtml(html: string) {
@@ -116,55 +86,49 @@ function MessageBody({ text }: { text: string }) {
   return <div className="chat-prose" dangerouslySetInnerHTML={{ __html: html }} />
 }
 
-function LinkList({ title, links }: { title: string; links?: string[] }) {
-  const validLinks = (links ?? []).filter(isHttpUrl)
-  if (validLinks.length === 0) return null
-
-  return (
-    <div className="mt-3 border-t border-line pt-3">
-      <p className="meta-label">{title}</p>
-      <ul className="mt-1.5 space-y-1">
-        {validLinks.map((link) => (
-          <li key={link}>
-            <a
-              href={link}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="block truncate text-xs text-cyan hover:underline"
-              title={link}
-            >
-              {link}
-            </a>
-          </li>
-        ))}
-      </ul>
-    </div>
-  )
-}
+const timeOf = (value: number) =>
+  value > 0 ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''
 
 const AdvisorPage = () => {
-  const [messages, setMessages] = useState<ChatMessage[]>([WELCOME_MESSAGE])
+  const { status: authStatus, notice, signInRequired, subject } = useAuth()
+  const { chats, activeChat, activeChatId, status, opening, sending, error, durable } =
+    useChats()
+
   const [input, setInput] = useState('')
-  const [loading, setLoading] = useState(false)
+  const [drawerOpen, setDrawerOpen] = useState(false)
+  const [turnError, setTurnError] = useState('')
+  const [creating, setCreating] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
-  // The conversation handle and the sign-in token live in `src/services/auth.ts`,
-  // in memory only: no localStorage, no sessionStorage and no cookie, so a
-  // refresh, a new tab or a crash starts a fresh conversation.
-  const {
-    status: authStatus,
-    notice: authNotice,
-    signInRequired,
-    sessionEpoch,
-    sessionResetReason,
-  } = useAuth()
-  const epochRef = useRef(sessionEpoch)
-  const [banner, setBanner] = useState('')
-  const { status } = useBackendStatus()
+  // The newest chat is opened once per account, not once per render.
+  const loadedFor = useRef<string | null>(null)
+  const autoOpened = useRef<string | null>(null)
+  const { status: backendStatus } = useBackendStatus()
+
+  // A new account's list is fetched; the store drops the previous account's
+  // chats before it asks for anything, so nothing of the last account is shown.
+  // The verified subject is the trigger, not the store's own bookkeeping: the
+  // store learns the owner from the first fetch.
+  useEffect(() => {
+    if (!subject || loadedFor.current === subject) return
+    loadedFor.current = subject
+    autoOpened.current = null
+    setTurnError('')
+    void loadChats()
+  }, [subject])
+
+  // Open the most recent chat, so the page never starts on an empty box.
+  useEffect(() => {
+    if (status !== 'ready' || activeChatId || chats.length === 0) return
+    const newest = chats[0].chatId
+    if (autoOpened.current === newest) return
+    autoOpened.current = newest
+    void openChat(newest)
+  }, [status, chats, activeChatId])
 
   useEffect(() => {
     const container = scrollRef.current
     if (!container) return
-    if (messages.length <= 1 && !loading) return
+    if (!activeChat || activeChat.messages.length === 0) return
 
     const reduceMotion =
       typeof window.matchMedia === 'function' &&
@@ -174,327 +138,303 @@ const AdvisorPage = () => {
       top: container.scrollHeight,
       behavior: reduceMotion ? 'auto' : 'smooth',
     })
-  }, [messages, loading])
+  }, [activeChat])
 
-  // A change of session scope drops the visible transcript: on sign-in, on
-  // sign-out, or after the backend refused the id. The server never carries an
-  // anonymous conversation into an account, so the UI must not pretend it does.
-  useEffect(() => {
-    if (epochRef.current === sessionEpoch) return
-    epochRef.current = sessionEpoch
-    setMessages([WELCOME_MESSAGE])
-    setInput('')
-
-    if (sessionResetReason === 'sign-in') {
-      setBanner('Signed in. This is a new conversation — your guest chat was not carried over.')
-    } else if (sessionResetReason === 'sign-out') {
-      setBanner('Signed out. This is a new, anonymous conversation.')
-    } else if (sessionResetReason === 'scope-mismatch') {
-      setBanner('That conversation belongs to a different account. A new conversation has started.')
-    }
-  }, [sessionEpoch, sessionResetReason])
-
-  const sendMessage = async (text: string) => {
-    const content = text.trim()
-    if (!content || loading) return
-
-    setMessages((previous) => [
-      ...previous,
-      { id: nextMessageId(), role: 'user', content, createdAt: new Date() },
-    ])
-    setInput('')
-    setLoading(true)
-
-    const requestTurn = () =>
-      chatService.sendMessage(content, false, getSessionId() ?? undefined)
-
-    try {
-      let data: ChatResponse
-
-      try {
-        data = await requestTurn()
-      } catch (error) {
-        // The backend rejects a malformed session id with 422 before it does any
-        // work. Forgetting the id and retrying exactly once recovers the chat;
-        // the retry only runs when an id was actually sent, so it cannot loop.
-        if (!getSessionId() || !isInvalidSessionError(error)) throw error
-        // Rejected as malformed before any work: forget it and retry once.
-        setSessionId(null)
-        data = await requestTurn()
-      }
-
-      const response = typeof data.response === 'string' ? data.response.trim() : ''
-
-      if (!response) {
-        throw new Error(data.detail || data.error || 'The backend returned an empty response.')
-      }
-
-      // Only a completed turn adopts the returned id: a failed turn must never
-      // replace a session id that is known to work.
-      if (typeof data.session_id === 'string' && data.session_id) {
-        setSessionId(data.session_id)
-      }
-
-      setMessages((previous) => [
-        ...previous,
-        {
-          id: nextMessageId(),
-          role: 'assistant',
-          content: response,
-          createdAt: new Date(),
-          meta: {
-            usedWebSearch: data.used_web_search,
-            googleLinks: data.google_links,
-            youtubeLinks: data.youtube_links,
-            historyPreserved: data.history_preserved,
-          },
-        },
-      ])
-    } catch (err) {
-      if (isSessionScopeError(err)) {
-        // The id was bound to another account, or to the other scope. The auth
-        // store already dropped it, so the honest recovery is a new
-        // conversation — never a retry with the same id.
-        setMessages([WELCOME_MESSAGE])
-        setBanner('That conversation belongs to a different account. A new conversation has started.')
-      } else {
-        setMessages((previous) => [
-          ...previous,
-          {
-            id: nextMessageId(),
-            role: 'assistant',
-            content: `**That request did not finish.** ${getErrorMessage(err)}`,
-            createdAt: new Date(),
-          },
-        ])
-      }
-    } finally {
-      setLoading(false)
-    }
+  const startChat = async () => {
+    setCreating(true)
+    setTurnError('')
+    const id = await createChat()
+    setCreating(false)
+    if (id) setDrawerOpen(false)
   }
 
-  const clearChat = () => {
-    const sessionId = getSessionId()
-    // Forget the id first: even if the backend call fails, the next message must
-    // start a new conversation instead of continuing the old one.
-    setSessionId(null)
-    setBanner('')
-    setMessages([WELCOME_MESSAGE])
+  const submit = async (text: string) => {
+    const content = text.trim()
+    if (!content || !activeChatId || sending) return
+
     setInput('')
-    void chatService.clear(sessionId ?? undefined)
+    setTurnError('')
+    try {
+      await sendChatMessage(content)
+    } catch (reason) {
+      // The message was rolled back in the store: nothing is stored, and the
+      // notice below says why.
+      setTurnError(getErrorMessage(reason))
+    }
   }
 
   const statusTone =
-    status === 'online'
+    backendStatus === 'online'
       ? 'bg-good'
-      : status === 'warming'
+      : backendStatus === 'warming'
         ? 'bg-warn'
-        : status === 'checking'
+        : backendStatus === 'checking'
           ? 'bg-muted-2'
           : 'bg-bad'
 
   const statusText =
-    status === 'online'
+    backendStatus === 'online'
       ? 'Online — ready'
-      : status === 'warming'
+      : backendStatus === 'warming'
         ? 'Models warming'
-        : status === 'checking'
+        : backendStatus === 'checking'
           ? 'Checking backend'
           : 'Offline'
 
+  const messages: ChatTurn[] = activeChat?.messages ?? []
+  const title = activeChat?.title ?? 'CareerBuddy'
+  const noticeText = signInRequired
+    ? notice || 'Sign in to continue with this conversation.'
+    : turnError || error
+
   return (
     <PageShell>
-      <PageHeader
-        label="Career advisor"
-        title="CareerBuddy"
-        description="Career paths, roadmaps, required skills and learning resources. Answers come back as markdown with optional live sources."
-        actions={
-          <button
-            type="button"
-            className="btn btn-secondary"
-            onClick={clearChat}
-            aria-label="Clear conversation"
-          >
-            <Trash size={16} />
-            Clear
-          </button>
-        }
-      />
-
-      {(signInRequired || banner) && (
-        <div
-          className="mx-auto mb-4 max-w-3xl rounded-lg border border-warn/30 bg-warn/10 px-4 py-3 text-sm text-warn"
-          role="status"
-        >
-          {signInRequired ? authNotice || 'Sign in to continue with this conversation.' : banner}
-        </div>
-      )}
-
-      <div className="mx-auto max-w-3xl">
-        <div className="panel flex h-[68dvh] min-h-[420px] max-h-[660px] flex-col overflow-hidden">
-          <div className="flex items-center justify-between gap-3 border-b border-line px-4 py-3 sm:px-5">
-            <div className="flex min-w-0 items-center gap-3">
-              <span
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-cyan/10 text-cyan"
-                aria-hidden="true"
-              >
-                <Chat size={18} />
-              </span>
-              <div className="min-w-0">
-                <p className="truncate text-sm font-semibold text-ink">CareerBuddy</p>
-                <p className="flex items-center gap-1.5 text-xs text-muted">
-                  <span className={`h-1.5 w-1.5 rounded-full ${statusTone}`} aria-hidden="true" />
-                  {statusText}
-                </p>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-2">
-              {authStatus === 'signed-in' && <span className="tag tag-cyan">Signed in</span>}
-              <span className="tag">
-                <Search size={11} />
-                Web search available
-              </span>
-            </div>
+      <div className="flex gap-5">
+        {/* Desktop sidebar */}
+        <aside className="hidden w-64 shrink-0 md:block">
+          <div className="panel sticky top-20 flex h-[calc(70dvh-1rem)] min-h-[420px] max-h-[660px] flex-col p-3">
+            <ChatSidebar />
           </div>
+        </aside>
 
-          <div
-            ref={scrollRef}
-            className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5"
-            aria-live="polite"
-            aria-relevant="additions"
-          >
-            {messages.map((message) => {
-              const isUser = message.role === 'user'
-              return (
-                <div key={message.id} className={`flex gap-2.5 ${isUser ? 'flex-row-reverse' : ''}`}>
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
-                      isUser ? 'bg-surface-3 text-ink' : 'bg-cyan/10 text-cyan'
-                    }`}
-                    aria-hidden="true"
-                  >
-                    {isUser ? 'You' : <Chat size={14} />}
-                  </span>
+        {/* Mobile drawer */}
+        <ChatSidebarDrawer open={drawerOpen} onClose={() => setDrawerOpen(false)} />
 
-                  <div
-                    className={`min-w-0 max-w-[85%] rounded-card border px-3.5 py-2.5 ${
-                      isUser
-                        ? 'border-cyan/40 bg-cyan text-[#061021]'
-                        : 'border-line bg-surface-2 text-ink-soft'
-                    }`}
-                  >
-                    {!isUser && <p className="mb-1 text-xs font-semibold text-ink">CareerBuddy</p>}
-
-                    {isUser ? (
-                      <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
-                        {message.content}
-                      </p>
-                    ) : (
-                      <MessageBody text={message.content} />
-                    )}
-
-                    {message.meta?.usedWebSearch && (
-                      <span className="tag tag-cyan mt-2">
-                        <Search size={11} />
-                        Live web search
-                      </span>
-                    )}
-
-                    {!isUser && message.meta?.historyPreserved === false && (
-                      <span className="tag tag-warn mt-2">New conversation</span>
-                    )}
-
-                    {!isUser && (
-                      <>
-                        <LinkList title="Search links" links={message.meta?.googleLinks} />
-                        <LinkList title="Video tutorials" links={message.meta?.youtubeLinks} />
-                      </>
-                    )}
-
-                    <p
-                      className={`mt-1.5 stat-value text-[10px] ${
-                        isUser ? 'text-[#061021]/60' : 'text-muted-2'
-                      }`}
-                    >
-                      {message.createdAt.toLocaleTimeString([], {
-                        hour: '2-digit',
-                        minute: '2-digit',
-                      })}
-                    </p>
-                  </div>
-                </div>
-              )
-            })}
-
-            {loading && (
-              <div className="flex gap-2.5" role="status" aria-label="CareerBuddy is typing">
+        <div className="min-w-0 flex-1">
+          <div className="panel flex h-[70dvh] min-h-[420px] max-h-[660px] flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-3 border-b border-line px-3 py-2.5 sm:px-4">
+              <div className="flex min-w-0 items-center gap-2">
+                <button
+                  type="button"
+                  className="btn btn-quiet -ml-1 min-h-0 p-1.5 md:hidden"
+                  onClick={() => setDrawerOpen(true)}
+                  aria-label="Open chat list"
+                >
+                  <Menu size={20} />
+                </button>
                 <span
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan/10 text-cyan"
+                  className="hidden h-8 w-8 shrink-0 items-center justify-center rounded-full bg-cyan/10 text-cyan sm:flex"
                   aria-hidden="true"
                 >
-                  <Chat size={14} />
+                  <Chat size={16} />
                 </span>
-                <div className="flex items-center gap-1 rounded-card border border-line bg-surface-2 px-4 py-3">
-                  <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
-                  <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
-                  <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
+                <div className="min-w-0">
+                  <h1 className="truncate text-sm font-semibold text-ink" title={title}>
+                    {title}
+                  </h1>
+                  <p className="flex items-center gap-1.5 text-xs text-muted">
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${statusTone}`}
+                      aria-hidden="true"
+                    />
+                    {statusText}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                {authStatus === 'signed-in' && (
+                  <span className="tag tag-cyan hidden sm:inline-flex">Signed in</span>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary min-h-[34px] px-2.5 py-1 text-xs"
+                  onClick={() => void startChat()}
+                  disabled={creating}
+                >
+                  <Plus size={14} />
+                  New chat
+                </button>
+              </div>
+            </div>
+
+            {noticeText && (
+              <div
+                className="border-b border-warn/30 bg-warn/10 px-4 py-2 text-xs text-warn"
+                role="status"
+              >
+                {noticeText}
+              </div>
+            )}
+
+            <div
+              ref={scrollRef}
+              className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4"
+              aria-live="polite"
+              aria-relevant="additions"
+            >
+              {chats.length === 0 && status !== 'loading' && (
+                <div className="rounded-card border border-line bg-surface-2 p-5 text-center">
+                  <p className="text-sm font-semibold text-ink">No chats yet</p>
+                  <p className="mx-auto mt-1 max-w-sm text-xs text-muted">
+                    Every chat keeps its own conversation. Start one for a career path, a
+                    learning roadmap or a role you are applying for.
+                  </p>
+                  <button
+                    type="button"
+                    className="btn btn-primary mx-auto mt-3 gap-1.5 px-3.5 py-2 text-sm"
+                    onClick={() => void startChat()}
+                    disabled={creating}
+                  >
+                    <Plus size={16} />
+                    Start a new chat
+                  </button>
+                </div>
+              )}
+
+              {status === 'loading' && chats.length === 0 && (
+                <p className="text-xs text-muted" role="status">
+                  Loading your chats…
+                </p>
+              )}
+
+              {opening && !activeChat && (
+                <p className="text-xs text-muted" role="status">
+                  Opening chat…
+                </p>
+              )}
+
+              {activeChat && messages.length === 0 && (
+                <div className="flex gap-2.5">
+                  <span
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan/10 text-cyan"
+                    aria-hidden="true"
+                  >
+                    <Chat size={14} />
+                  </span>
+                  <div className="min-w-0 max-w-[85%] rounded-card border border-line bg-surface-2 px-3.5 py-2.5">
+                    <p className="mb-1 text-xs font-semibold text-ink">CareerBuddy</p>
+                    <MessageBody
+                      text={
+                        "I'm **CareerBuddy**, your career advisor.\n\nAsk me about career paths, learning roadmaps, the skills a role needs, or interview preparation. This chat keeps its own conversation."
+                      }
+                    />
+                  </div>
+                </div>
+              )}
+
+              {messages.map((message) => {
+                const isUser = message.role === 'user'
+                return (
+                  <div
+                    key={message.id}
+                    className={`flex gap-2.5 ${isUser ? 'flex-row-reverse' : ''}`}
+                  >
+                    <span
+                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold ${
+                        isUser ? 'bg-surface-3 text-ink' : 'bg-cyan/10 text-cyan'
+                      }`}
+                      aria-hidden="true"
+                    >
+                      {isUser ? 'You' : <Chat size={14} />}
+                    </span>
+
+                    <div
+                      className={`min-w-0 max-w-[85%] rounded-card border px-3.5 py-2.5 ${
+                        isUser
+                          ? 'border-cyan/40 bg-cyan text-[#061021]'
+                          : 'border-line bg-surface-2 text-ink-soft'
+                      }`}
+                    >
+                      {!isUser && (
+                        <p className="mb-1 text-xs font-semibold text-ink">CareerBuddy</p>
+                      )}
+
+                      {isUser ? (
+                        <p className="whitespace-pre-wrap break-words text-sm leading-relaxed">
+                          {message.content}
+                        </p>
+                      ) : (
+                        <MessageBody text={message.content} />
+                      )}
+
+                      <p
+                        className={`mt-1.5 stat-value text-[10px] ${
+                          isUser ? 'text-[#061021]/60' : 'text-muted-2'
+                        }`}
+                      >
+                        {timeOf(message.createdAt)}
+                      </p>
+                    </div>
+                  </div>
+                )
+              })}
+
+              {sending && (
+                <div className="flex gap-2.5" role="status" aria-label="CareerBuddy is typing">
+                  <span
+                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-cyan/10 text-cyan"
+                    aria-hidden="true"
+                  >
+                    <Chat size={14} />
+                  </span>
+                  <div className="flex items-center gap-1 rounded-card border border-line bg-surface-2 px-4 py-3">
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
+                    <span className="typing-dot h-1.5 w-1.5 rounded-full bg-muted" />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {activeChat && messages.length === 0 && !sending && (
+              <div className="border-t border-line px-4 py-3">
+                <p className="meta-label">Try asking</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {SUGGESTIONS.map((suggestion) => (
+                    <button
+                      key={suggestion}
+                      type="button"
+                      className="tag text-left transition-colors hover:border-cyan/40 hover:text-cyan"
+                      onClick={() => void submit(suggestion)}
+                      disabled={!activeChatId || sending}
+                    >
+                      {suggestion}
+                    </button>
+                  ))}
                 </div>
               </div>
             )}
-          </div>
 
-          {messages.length === 1 && !loading && (
-            <div className="border-t border-line px-4 py-3 sm:px-5">
-              <p className="meta-label">Try asking</p>
-              <div className="mt-2 flex flex-wrap gap-2">
-                {SUGGESTIONS.map((suggestion) => (
-                  <button
-                    key={suggestion}
-                    type="button"
-                    className="tag text-left transition-colors hover:border-cyan/40 hover:text-cyan"
-                    onClick={() => void sendMessage(suggestion)}
-                  >
-                    {suggestion}
-                  </button>
-                ))}
+            <form
+              className="border-t border-line p-3 sm:p-4"
+              onSubmit={(event) => {
+                event.preventDefault()
+                void submit(input)
+              }}
+            >
+              <div className="flex items-end gap-2">
+                <label htmlFor="chat-input" className="sr-only">
+                  Message CareerBuddy
+                </label>
+                <input
+                  id="chat-input"
+                  type="text"
+                  className="field min-h-[44px] flex-1"
+                  placeholder={
+                    activeChatId ? 'Ask about careers, skills, or roadmaps…' : 'Start a new chat first'
+                  }
+                  value={input}
+                  onChange={(event) => setInput(event.target.value)}
+                  disabled={!activeChatId || sending || signInRequired}
+                  autoComplete="off"
+                />
+                <button
+                  type="submit"
+                  className="btn btn-primary h-11 w-11 shrink-0 p-0"
+                  disabled={!input.trim() || !activeChatId || sending || signInRequired}
+                  aria-label="Send message"
+                >
+                  <Send size={18} />
+                </button>
               </div>
-            </div>
-          )}
-
-          <form
-            className="border-t border-line p-3 sm:p-4"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void sendMessage(input)
-            }}
-          >
-            <div className="flex items-end gap-2">
-              <label htmlFor="chat-input" className="sr-only">
-                Message CareerBuddy
-              </label>
-              <input
-                id="chat-input"
-                type="text"
-                className="field min-h-[44px] flex-1"
-                placeholder="Ask about careers, skills, or roadmaps…"
-                value={input}
-                onChange={(event) => setInput(event.target.value)}
-                disabled={loading || signInRequired}
-                autoComplete="off"
-              />
-              <button
-                type="submit"
-                className="btn btn-primary h-11 w-11 shrink-0 p-0"
-                disabled={!input.trim() || loading || signInRequired}
-                aria-label="Send message"
-              >
-                <Send size={18} />
-              </button>
-            </div>
-            <p className="mt-2 text-[11px] text-muted">
-              Conversations are held in this tab only and are not saved.
-            </p>
-          </form>
+              <p className="mt-2 text-[11px] text-muted">
+                {durable
+                  ? 'Chats are saved to your account. Each chat keeps its own conversation.'
+                  : 'Chats are saved on this server for now, but it keeps them in memory only — they can be lost when it restarts.'}
+              </p>
+            </form>
+          </div>
         </div>
       </div>
     </PageShell>

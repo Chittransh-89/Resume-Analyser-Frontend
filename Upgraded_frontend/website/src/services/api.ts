@@ -12,6 +12,13 @@ import type {
   ClassificationResponse,
   HealthResponse,
 } from '../types/api'
+import type {
+  ChatDeleteResponse,
+  ChatDetailEnvelope,
+  ChatEnvelope,
+  ChatListResponse,
+  ChatTurnExtras,
+} from '../types/chat'
 // Explicit `.ts` so this module also loads in the Node test runner, which does
 // not guess file extensions.
 import { discardSession, getAccessToken, requireSignIn } from './auth.ts'
@@ -33,8 +40,22 @@ export const apiBaseUrl = baseURL
  * The only endpoints that accept a bearer token. Everything else — health in
  * particular — stays anonymous, so the token is attached by path and never by
  * a blanket "add to every request" rule.
+ *
+ * The saved-chat routes use fixed paths (no chat id in the path), which is why
+ * they can be listed exactly: the access-control table on the server decides by
+ * exact path too.
  */
-export const PROTECTED_PATHS = ['/api/chat', '/api/chat/clear', '/classify/', '/analyze/'] as const
+export const PROTECTED_PATHS = [
+  '/api/chat',
+  '/api/chat/clear',
+  '/classify/',
+  '/analyze/',
+  '/api/chats',
+  '/api/chats/get',
+  '/api/chats/create',
+  '/api/chats/rename',
+  '/api/chats/delete',
+] as const
 
 function pathOf(url: string | undefined): string {
   if (!url) return ''
@@ -378,18 +399,59 @@ export class ApiService {
     message: string,
     useWebSearch = false,
     sessionId?: string,
-  ): Promise<ChatResponse> {
+    chatId?: string,
+  ): Promise<ChatResponse & ChatTurnExtras> {
     const payload: ChatRequest = { message, use_web_search: useWebSearch }
     // Sent only when a conversation is already open, so the first turn stays
     // anonymous and lets the backend mint the id.
     const usable = usableSessionId(sessionId)
     if (usable) payload.session_id = usable
+    // A saved chat names its own session on the server, so the id above is
+    // ignored for that route: the store is the only thing that decides which
+    // conversation a saved chat continues.
+    if (chatId) (payload as ChatRequest & { chat_id?: string }).chat_id = chatId
 
-    return this.request<ChatResponse>(
+    return this.request<ChatResponse & ChatTurnExtras>(
       { method: 'POST', url: '/api/chat', data: payload },
       // Chat turns are never retried: a retried POST would append the same
       // exchange to the conversation a second time.
       { retries: 0, timeoutMs: 90000 },
+    )
+  }
+
+  // -- saved chat history -------------------------------------------------- //
+  listChats(): Promise<ChatListResponse> {
+    return this.request<ChatListResponse>(
+      { method: 'GET', url: '/api/chats' },
+      { retries: 1, delayMs: 1500, timeoutMs: 15000 },
+    )
+  }
+
+  openChat(chatId: string): Promise<ChatDetailEnvelope> {
+    return this.request<ChatDetailEnvelope>(
+      { method: 'GET', url: '/api/chats/get', params: { chat_id: chatId } },
+      { retries: 1, delayMs: 1500, timeoutMs: 15000 },
+    )
+  }
+
+  createChat(): Promise<ChatDetailEnvelope> {
+    return this.request<ChatDetailEnvelope>(
+      { method: 'POST', url: '/api/chats/create', data: {} },
+      { retries: 0, timeoutMs: 15000 },
+    )
+  }
+
+  renameChat(chatId: string, title: string): Promise<ChatEnvelope> {
+    return this.request<ChatEnvelope>(
+      { method: 'POST', url: '/api/chats/rename', data: { chat_id: chatId, title } },
+      { retries: 0, timeoutMs: 15000 },
+    )
+  }
+
+  deleteChat(chatId: string): Promise<ChatDeleteResponse> {
+    return this.request<ChatDeleteResponse>(
+      { method: 'POST', url: '/api/chats/delete', data: { chat_id: chatId } },
+      { retries: 0, timeoutMs: 15000 },
     )
   }
 
@@ -430,7 +492,15 @@ export const documentService = {
 }
 
 export const chatService = {
-  sendMessage: (message: string, useWebSearch = false, sessionId?: string) =>
-    apiService.sendChatMessage(message, useWebSearch, sessionId),
+  sendMessage: (message: string, useWebSearch = false, sessionId?: string, chatId?: string) =>
+    apiService.sendChatMessage(message, useWebSearch, sessionId, chatId),
   clear: (sessionId?: string) => apiService.clearChat(sessionId),
+}
+
+export const chatHistoryService = {
+  list: () => apiService.listChats(),
+  open: (chatId: string) => apiService.openChat(chatId),
+  create: () => apiService.createChat(),
+  rename: (chatId: string, title: string) => apiService.renameChat(chatId, title),
+  remove: (chatId: string) => apiService.deleteChat(chatId),
 }

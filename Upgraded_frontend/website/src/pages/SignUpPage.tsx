@@ -38,8 +38,8 @@ const SignUpPage = () => {
           <p className="text-ink-soft">What is stored:</p>
           <p>
             Your Google identity is verified on every request from now on. We do not keep a
-            password, a copy of your profile, or a database row for you — your resume and chats are
-            held for this tab only.
+            password or a copy of your profile. A resume you upload is used for that report only,
+            and Advisor chats are saved to your account so you can come back to them.
           </p>
         </div>
       }

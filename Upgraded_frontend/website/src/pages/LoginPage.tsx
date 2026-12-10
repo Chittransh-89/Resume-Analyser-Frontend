@@ -34,8 +34,8 @@ const LoginPage = () => {
       description="Sign in with your Google account to open the workspace."
       footer={
         <p>
-          Your browser holds the sign-in token in memory only. A refresh signs you out, and nothing
-          is written to browser storage.
+          Your browser holds the sign-in token in memory only. After a reload it asks Google for a
+          fresh one, so nothing is written to browser storage.
         </p>
       }
     >

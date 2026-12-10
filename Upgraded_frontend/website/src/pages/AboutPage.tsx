@@ -76,8 +76,9 @@ const AboutPage = () => {
               </p>
               <p>
                 Signing in with Google identifies you to the API on every request. There is no
-                profile database and no server-side history: a refresh clears the current report,
-                and conversations are held in the tab only.
+                profile database. Advisor chats are saved to your account, so they are still there
+                after a reload. An analysis report is not saved — a refresh clears the report on
+                screen.
               </p>
               <p className="text-muted">
                 If a request fails, the error is shown in place — nothing is retried silently beyond
@@ -163,7 +164,10 @@ const AboutPage = () => {
             <ul className="space-y-2 text-sm leading-relaxed text-muted">
               <li>Requires the analysis backend to be running and reachable.</li>
               <li>Scanned or image-only PDFs extract poorly.</li>
-              <li>No saved history yet — each report lives only in the tab.</li>
+              <li>
+                Analysis reports are not saved — each one lives only in the tab. Advisor chats are
+                saved to your account.
+              </li>
             </ul>
           </Panel>
         </div>

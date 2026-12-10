@@ -2,15 +2,27 @@
  * The one place that holds the Google ID token and the chat session id.
  *
  * Both live in module variables. Nothing is written to localStorage,
- * sessionStorage, a cookie or IndexedDB: a refresh, a new tab or a crash
- * leaves no credential behind in the browser.
+ * sessionStorage, a cookie or IndexedDB: a crash, a new tab or an explicit sign
+ * out leaves no credential behind in the browser.
+ *
+ * A page reload, though, is expected to keep the user signed in. That is done
+ * without storing anything here: `src/services/session.ts` asks Google Identity
+ * Services for a fresh token on boot (silent re-authentication), and the API
+ * verifies it like any other. The token is therefore never at rest in the
+ * browser; if Google cannot answer silently, the user signs in again.
  *
  * This module has no imports on purpose. It is plain state plus a listener
  * list, so it can be tested with the Node test runner and used outside React.
  * The React binding is `src/hooks/useAuth.ts`.
  */
 
-export type AuthStatus = 'signed-out' | 'signing-in' | 'signed-in' | 'auth-error'
+export type AuthStatus =
+  | 'signed-out'
+  /** A reload was detected and a silent token request is in flight. */
+  | 'restoring'
+  | 'signing-in'
+  | 'signed-in'
+  | 'auth-error'
 
 /**
  * Why the conversation had to be dropped. The chat page listens for this and
@@ -70,6 +82,25 @@ function accountFromIdToken(token: string): AuthAccount | null {
   }
 }
 
+/**
+ * The token's `sub`, or `null`. Display-side bookkeeping only: it labels which
+ * account this browser is showing so one user's data can be dropped when
+ * another signs in. The API never receives it as an identity claim.
+ */
+function subjectFromIdToken(token: string): string | null {
+  const payload = token.split('.')[1]
+  if (!payload) return null
+
+  try {
+    const base64 = payload.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
+    const claims = JSON.parse(atob(padded)) as Record<string, unknown>
+    return displayString(claims.sub)
+  } catch {
+    return null
+  }
+}
+
 export interface AuthState {
   readonly status: AuthStatus
   /** Neutral message for the user (for example "your sign-in expired"). */
@@ -83,6 +114,12 @@ export interface AuthState {
   readonly sessionResetReason: SessionResetReason | null
   /** Google profile claims of the signed-in caller, for display only. */
   readonly account: AuthAccount | null
+  /**
+   * The verified Google `sub`, from the same token payload. Used in this
+   * browser only, to tell one account from another: it is what makes the app
+   * drop one user's chat list when a different user signs in.
+   */
+  readonly subject: string | null
 }
 
 const INITIAL: AuthState = {
@@ -93,6 +130,7 @@ const INITIAL: AuthState = {
   sessionEpoch: 0,
   sessionResetReason: null,
   account: null,
+  subject: null,
 }
 
 /** The Google ID token. Memory only. Never logged, never rendered. */
@@ -152,6 +190,25 @@ export function beginSignIn(): void {
 }
 
 /**
+ * A reload is about to ask Google for a silent token.
+ *
+ * The state is entered *before* rendering, so a protected page waits instead of
+ * flashing the login page on the way to a session that is about to exist.
+ */
+export function beginRestore(): void {
+  publish({ status: 'restoring', error: null, notice: null })
+}
+
+/**
+ * The silent request finished without a token (no Google session, no consent, or
+ * a blocked prompt). Not an error: the visitor simply signs in again.
+ */
+export function finishRestore(): void {
+  if (state.status !== 'restoring') return
+  publish({ status: 'signed-out' })
+}
+
+/**
  * Adopt a freshly issued ID token. The previous conversation is dropped first:
  * an anonymous `s_` id is never carried into an account, and a `u_` id from a
  * previous account is never reused.
@@ -174,6 +231,7 @@ export function completeSignIn(token: string): void {
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-in',
     account: accountFromIdToken(next),
+    subject: subjectFromIdToken(next),
   })
 }
 
@@ -188,6 +246,7 @@ export function failSignIn(message: string): void {
     error: message,
     notice: null,
     account: null,
+    subject: null,
   })
 }
 
@@ -207,6 +266,7 @@ export function signOut(): void {
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-out',
     account: null,
+    subject: null,
   })
 }
 
@@ -225,6 +285,7 @@ export function requireSignIn(message: string): void {
     sessionEpoch: state.sessionEpoch + 1,
     sessionResetReason: 'sign-in-required',
     account: null,
+    subject: null,
   })
 }
 

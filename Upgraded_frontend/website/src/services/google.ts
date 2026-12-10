@@ -10,6 +10,15 @@ const GIS_SRC = 'https://accounts.google.com/gsi/client'
 
 let scriptPromise: Promise<void> | null = null
 
+/**
+ * The public OAuth client id. It names the client; it is not a credential, and
+ * no client secret exists in a browser app. Empty when the deployment has not
+ * configured one.
+ */
+export function googleClientId(): string {
+  return (import.meta.env.VITE_GOOGLE_CLIENT_ID ?? '').trim()
+}
+
 export function loadGoogleIdentity(): Promise<void> {
   if (window.google?.accounts?.id) return Promise.resolve()
 
@@ -44,4 +53,64 @@ export function disableGoogleAutoSelect(): void {
     // The library may be absent (offline, blocked script). Signing out is local
     // state, so it must still happen.
   }
+}
+
+/**
+ * Ask Google for an ID token with no UI, for a browser that signed in before.
+ *
+ * This is how a reload keeps the user signed in without any token in storage:
+ * Google returns a *fresh* credential and the API verifies it from scratch.
+ *
+ * It is a best effort, and the app says so rather than promising persistence:
+ * Google answers silently only while its own session for this browser allows it
+ * (third-party cookies, an active Google session, previous consent). Whatever
+ * happens, the promise settles with `null` and the visitor signs in again.
+ */
+export function requestSilentCredential(timeoutMs = 4000): Promise<string | null> {
+  if (typeof window === 'undefined') return Promise.resolve(null)
+
+  const clientId = googleClientId()
+  if (!clientId) return Promise.resolve(null)
+
+  return new Promise<string | null>((resolve) => {
+    let settled = false
+
+    const finish = (credential: string | null) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      resolve(credential)
+    }
+
+    // A prompt that never answers must not hold the first paint hostage.
+    const timer = window.setTimeout(() => finish(null), timeoutMs)
+
+    void loadGoogleIdentity()
+      .then(() => {
+        const gis = window.google?.accounts.id
+        if (!gis) {
+          finish(null)
+          return
+        }
+
+        gis.initialize({
+          client_id: clientId,
+          auto_select: true,
+          cancel_on_tap_outside: true,
+          callback: (response) => {
+            const credential =
+              typeof response?.credential === 'string' ? response.credential : ''
+            finish(credential || null)
+          },
+        })
+
+        gis.prompt((notification) => {
+          // "Not displayed" and "skipped" both mean: no silent credential.
+          if (notification?.isNotDisplayed?.() || notification?.isSkippedMoment?.()) {
+            finish(null)
+          }
+        })
+      })
+      .catch(() => finish(null))
+  })
 }

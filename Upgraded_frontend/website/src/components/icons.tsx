@@ -152,6 +152,37 @@ export const Refresh = (props: IconProps) => (
   </IconBase>
 )
 
+export const Plus = (props: IconProps) => (
+  <IconBase {...props}>
+    <path d="M12 5v14" />
+    <path d="M5 12h14" />
+  </IconBase>
+)
+
+/** The three-dot chat menu affordance. */
+export const Dots = ({ size = 18, className }: IconProps) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="currentColor"
+    className={className}
+    aria-hidden="true"
+    focusable="false"
+  >
+    <circle cx="5" cy="12" r="1.7" />
+    <circle cx="12" cy="12" r="1.7" />
+    <circle cx="19" cy="12" r="1.7" />
+  </svg>
+)
+
+export const Pencil = (props: IconProps) => (
+  <IconBase {...props}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z" />
+  </IconBase>
+)
+
 export const Chat = (props: IconProps) => (
   <IconBase {...props}>
     <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2Z" />
