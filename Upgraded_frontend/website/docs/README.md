@@ -84,16 +84,47 @@ connection; port 8000 is the backend.
 The full contract, with bodies and status codes, is in the backend repository:
 `api/endpoints.md`, `api/errors.md`, `docs/BAC.md`.
 
-## 3. The documents
+## 3. How to read these documents
 
-| Document | Read it when you want to… |
+Seven files, about 1,400 lines. Do not read all of them. Pick a path.
+
+### 20 minutes, first time
+
+| # | Page | Why | Time |
+|---|---|---|---|
+| 1 | this page §1–2 | what the app is and how it talks to the backend | 5 min |
+| 2 | [ARCHITECTURE.md](ARCHITECTURE.md) §1–5 | folders, entry point, routing, state, network | 10 min |
+| 3 | [AUTH.md](AUTH.md) §1–6 | how a person gets in, and how a reload stays in | 5 min |
+
+### By role
+
+| You are… | Read |
 |---|---|
-| [ARCHITECTURE.md](ARCHITECTURE.md) | see the folder structure, the routing, the state model and the request path |
-| [AUTH.md](AUTH.md) | understand Google sign-in, session restore, protected routes and sign-out |
-| [CHAT.md](CHAT.md) | understand the Advisor, the sidebar, chat switching, rename and delete |
-| [DEPLOYMENT.md](DEPLOYMENT.md) | configure the environment variables and deploy to Vercel |
-| [TESTING.md](TESTING.md) | run the tests, and see what they prove and what they do not |
-| [DECISIONS.md](DECISIONS.md) | know why a choice was made, and what it cost |
+| the project owner | §1 here, then [DECISIONS.md](DECISIONS.md) — what was chosen and what is still unproven |
+| a new developer | [ARCHITECTURE.md](ARCHITECTURE.md) → [AUTH.md](AUTH.md) → [CHAT.md](CHAT.md) |
+| changing the chat screen | [CHAT.md](CHAT.md) → `src/services/chats.ts` → `tests/chats.test.ts` |
+| changing sign-in | [AUTH.md](AUTH.md) → `src/services/auth.ts` → `tests/auth*.test.ts` |
+| deploying | [DEPLOYMENT.md](DEPLOYMENT.md) |
+| debugging a failed test | [TESTING.md](TESTING.md) §3–4 |
+
+### Every document, one line
+
+| Document | Answers | Lines | Read |
+|---|---|---|---|
+| [ARCHITECTURE.md](ARCHITECTURE.md) | folder structure, entry point, routing, state model, network layer, two page flows | 212 | 12 min |
+| [AUTH.md](AUTH.md) | Google sign-in, in-memory token, session restore, guards, sign-out, 401/403 handling | 216 | 12 min |
+| [CHAT.md](CHAT.md) | the Advisor layout, chat store, one turn, sidebar, rename/delete, persistence, mobile | 227 | 12 min |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | the two variables, Vercel, Google Cloud origins, checklist, troubleshooting | 134 | 7 min |
+| [TESTING.md](TESTING.md) | how to run, the latest result, every test name, what is not tested | 135 | 7 min |
+| [DECISIONS.md](DECISIONS.md) | why each choice was made, its cost and what is unproven | 342 | per entry |
+
+`DECISIONS.md` is a log, not a read-through: open the entry you need (F-01 …
+F-09). Each has problem, alternatives, solution, why, trade-offs, security
+implications, test evidence and remaining limitations.
+
+**Status labels mean what they say.** A feature can be **IMPLEMENTED** and
+**TESTED LOCALLY** while still being **DEPLOYMENT VERIFIED: no**. No entry in
+this folder claims a deployed verification.
 
 ## 4. Five-minute orientation for a developer
 
