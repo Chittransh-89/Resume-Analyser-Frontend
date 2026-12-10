@@ -245,8 +245,15 @@ export async function openChat(chatId: string): Promise<void> {
     if (state.activeChatId !== chatId) return
     publish({ activeChat: toDetail(data.chat), opening: false, error: null })
   } catch (error) {
+    // A chat that could not be opened is not selected. Keeping the id here
+    // would leave the composer enabled for a conversation that never loaded.
     if (state.activeChatId === chatId) {
-      publish({ opening: false, activeChat: null, error: getErrorMessage(error) })
+      publish({
+        activeChatId: null,
+        activeChat: null,
+        opening: false,
+        error: getErrorMessage(error),
+      })
     }
   }
 }

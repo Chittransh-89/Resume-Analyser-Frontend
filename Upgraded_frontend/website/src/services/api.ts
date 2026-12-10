@@ -433,7 +433,7 @@ export class ApiService {
     // A saved chat names its own session on the server, so the id above is
     // ignored for that route: the store is the only thing that decides which
     // conversation a saved chat continues.
-    if (chatId) (payload as ChatRequest & { chat_id?: string }).chat_id = chatId
+    if (chatId) payload.chat_id = chatId
 
     return this.request<ChatResponse & ChatTurnExtras>(
       { method: 'POST', url: '/api/chat', data: payload },

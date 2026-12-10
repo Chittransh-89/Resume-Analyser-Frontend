@@ -178,6 +178,52 @@ test('opening a chat restores its stored conversation', async () => {
   assert.equal(state.activeChat?.messages[0].role, 'user')
 })
 
+test('a successful open selects exactly the opened chat', async () => {
+  signInAs('user-a')
+  setChatTransport(makeTransport(seeded()).transport)
+  await loadChats()
+
+  await openChat('c_recent')
+  assert.equal(getChatsState().activeChatId, 'c_recent')
+  assert.equal(getChatsState().opening, false)
+  assert.equal(getChatsState().error, null)
+
+  await openChat('c_old')
+  const state = getChatsState()
+  assert.equal(state.activeChatId, 'c_old')
+  assert.deepEqual(
+    state.activeChat?.messages.map((message) => message.content),
+    ['old question', 'old answer'],
+  )
+})
+
+test('a chat that cannot be opened is not left selected', async () => {
+  signInAs('user-a')
+  const fake = makeTransport(seeded())
+  setChatTransport(fake.transport)
+  await loadChats()
+  await openChat('c_old')
+  assert.equal(getChatsState().activeChatId, 'c_old')
+
+  fake.transport.open = async () => {
+    throw new Error('That chat was not found.')
+  }
+
+  await openChat('c_missing')
+
+  const state = getChatsState()
+  // No invalid selection, no half-open transcript, and no endless spinner.
+  assert.equal(state.activeChatId, null)
+  assert.equal(state.activeChat, null)
+  assert.equal(state.opening, false)
+  assert.match(String(state.error), /not found/i)
+  // A failed open is not a delete: the list is unchanged.
+  assert.deepEqual(
+    state.chats.map((chat) => chat.chatId),
+    ['c_recent', 'c_old'],
+  )
+})
+
 test('a new chat becomes the open chat and the first turn titles it', async () => {
   signInAs('user-a')
   const fake = makeTransport(seeded())

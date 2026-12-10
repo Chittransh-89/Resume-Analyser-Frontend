@@ -94,6 +94,11 @@ const AdvisorPage = () => {
   const { chats, activeChat, activeChatId, status, opening, sending, error, durable } =
     useChats()
 
+  // Sendable only when the open conversation is loaded. A failed open clears
+  // the selection, so this stays false instead of enabling a box for a chat
+  // that is not there.
+  const canSend = Boolean(activeChatId && activeChat) && !signInRequired
+
   const [input, setInput] = useState('')
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [turnError, setTurnError] = useState('')
@@ -150,7 +155,7 @@ const AdvisorPage = () => {
 
   const submit = async (text: string) => {
     const content = text.trim()
-    if (!content || !activeChatId || sending) return
+    if (!content || !canSend || sending) return
 
     setInput('')
     setTurnError('')
@@ -385,7 +390,7 @@ const AdvisorPage = () => {
                       type="button"
                       className="tag text-left transition-colors hover:border-cyan/40 hover:text-cyan"
                       onClick={() => void submit(suggestion)}
-                      disabled={!activeChatId || sending}
+                      disabled={!canSend || sending}
                     >
                       {suggestion}
                     </button>
@@ -414,13 +419,13 @@ const AdvisorPage = () => {
                   }
                   value={input}
                   onChange={(event) => setInput(event.target.value)}
-                  disabled={!activeChatId || sending || signInRequired}
+                  disabled={!canSend || sending}
                   autoComplete="off"
                 />
                 <button
                   type="submit"
                   className="btn btn-primary h-11 w-11 shrink-0 p-0"
-                  disabled={!input.trim() || !activeChatId || sending || signInRequired}
+                  disabled={!input.trim() || !canSend || sending}
                   aria-label="Send message"
                 >
                   <Send size={18} />

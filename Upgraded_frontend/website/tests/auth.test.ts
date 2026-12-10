@@ -79,6 +79,13 @@ function headerOf(call: InternalAxiosRequestConfig, name: string): string | unde
   return typeof value === 'string' ? value : undefined
 }
 
+/** The request body as sent, whether axios serialised it or not. */
+function bodyOf(call: InternalAxiosRequestConfig): Record<string, unknown> {
+  const raw = call.data
+  if (typeof raw === 'string') return JSON.parse(raw) as Record<string, unknown>
+  return raw as Record<string, unknown>
+}
+
 beforeEach(() => {
   resetAuthState()
 })
@@ -120,6 +127,25 @@ test('every saved-chat call carries the ID token', async () => {
   for (const call of calls) {
     assert.equal(headerOf(call, 'Authorization'), 'Bearer id-token-abc', call.url)
   }
+})
+
+test('a saved-chat turn sends chat_id and no anonymous session id', async () => {
+  completeSignIn('id-token-abc')
+  const { service, calls } = client({ data: { response: 'ok' } })
+  const chatId = 'c_' + 'a'.repeat(20)
+
+  await service.sendChatMessage('hi', false, 's_' + 'b'.repeat(32), chatId)
+
+  const saved = bodyOf(calls[0])
+  assert.equal(saved.chat_id, chatId)
+  assert.equal(saved.session_id, undefined, 'a saved chat must not send a second handle')
+  assert.equal(saved.message, 'hi')
+
+  // A turn with no saved chat keeps the original payload shape.
+  await service.sendChatMessage('plain')
+  const plain = bodyOf(calls[1])
+  assert.equal('chat_id' in plain, false)
+  assert.equal('session_id' in plain, false)
 })
 
 test('a 503 never clears the token or signs the user out', async () => {

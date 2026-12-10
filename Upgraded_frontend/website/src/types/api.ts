@@ -88,6 +88,11 @@ export interface ChatRequest {
   use_web_search?: boolean
   /** Opaque conversation handle; omitted on the first turn of a conversation. */
   session_id?: string
+  /**
+   * Saved chat to append this turn to. The server then takes the session id
+   * from its own stored record, so `session_id` above is ignored for this turn.
+   */
+  chat_id?: string
 }
 
 export interface ChatResponse {
