@@ -110,9 +110,16 @@ startSessionRestore()
            └─ 4000 ms timeout       → finishRestore()
 ```
 
+The marker is written in the two places that can produce a session: the Google
+button's callback (`GoogleSignIn.tsx`, after `completeSignIn`) and a successful
+silent restore (`session.ts`). If it were only written on restore, no reload
+could ever restore anything, because the first reload would find no marker —
+that bug was fixed on 2026-12-10.
+
 | Rule | Reason |
 |---|---|
 | The marker is checked first | `prompt()` can show a one-tap dialog; a first-time visitor must not see it |
+| The marker is written on sign-in, not only on restore | restore happens only if the marker already exists |
 | The timeout is 4 s | a prompt that never answers must not hold the first paint |
 | A failed restore is not an error | the visitor simply signs in again |
 | Nothing is stored | the new token is as fresh as a sign-in token; the API verifies it from scratch |
