@@ -101,14 +101,21 @@ test('only /login and /signup are auth pages', () => {
   assert.equal(isAuthPath('/'), false)
 })
 
-test('the auth module never touches browser storage', () => {
-  // A structural check: the token is memory only, so no storage API may appear.
+test('only the reviewed token store touches browser storage', () => {
+  // The token is saved for one tab through `sessionTokenStore.ts`; nothing else
+  // may read or write storage directly.
   for (const file of ['../src/services/auth.ts', '../src/services/api.ts']) {
-    const source = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')
-    // Property access, not the bare word: the doc comments name these APIs on
-    // purpose to say the token is never put in them.
-    for (const api of ['localStorage.', 'sessionStorage.', 'indexedDB.', 'document.cookie']) {
-      assert.equal(source.includes(api), false, `${file} must not use ${api}`)
+    const text = readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')
+    // Property access, not the bare word: the doc comments name these APIs to
+    // say what is and is not used.
+    for (const api of [/localStorage\s*[.[]/, /sessionStorage\s*[.[]/, /indexedDB\s*[.[]/, /document\.cookie/]) {
+      assert.equal(api.test(text), false, `${file} must not use ${api}`)
     }
   }
+
+  const store = readFileSync(
+    fileURLToPath(new URL('../src/services/sessionTokenStore.ts', import.meta.url)),
+    'utf8',
+  )
+  assert.match(store, /window\.sessionStorage/, 'the tab-scoped store is the one place')
 })

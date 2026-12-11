@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "node --test tests/auth.test.ts tests/auth-account.test.ts tests/chats.test.ts tests/health.test.ts",
+    "test": "node --test tests/auth.test.ts tests/auth-account.test.ts tests/chats.test.ts tests/health.test.ts tests/session-persistence.test.ts tests/auth-races.test.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint . --ext .ts,.tsx"
   },

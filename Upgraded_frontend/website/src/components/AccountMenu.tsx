@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom'
 import { signOut } from '../services/auth'
 import { disableGoogleAutoSelect } from '../services/google'
 import { clearSignedInBefore } from '../services/sessionMarker'
+import { cancelSessionRestore } from '../services/session'
 import { useAuth } from '../hooks/useAuth'
 
 /**
@@ -32,6 +33,8 @@ const AccountMenu = () => {
     // asking for a silent credential for the person who just left.
     disableGoogleAutoSelect()
     clearSignedInBefore()
+    // Nothing may restore the account that just left.
+    cancelSessionRestore()
     signOut()
     navigate('/login', { replace: true })
   }

@@ -6,10 +6,12 @@ without storing a credential, and what happens when the server refuses.
 The server side — token verification and access rules — is in the backend
 repository: `docs/AUTH.md` and `docs/BAC.md`. This document is the browser half.
 
-> **Status:** **CODE IMPLEMENTED · TESTED LOCALLY** (32 Node tests, no browser).
-> Real Google sign-in and real reload restore were **not** observed in a browser:
-> the local origin is not an authorised JavaScript origin on the current OAuth
-> client, so `accounts.google.com/gsi/button` answers 403.
+> **Status:** **CODE IMPLEMENTED · TESTED LOCALLY** (Node tests, no browser).
+> A reload now restores the token saved for the tab
+> (`src/services/sessionTokenStore.ts`); Google's silent prompt is only the
+> fallback. Real Google sign-in and a real browser reload were **not** observed
+> here: the local origin is not an authorised JavaScript origin on the current
+> OAuth client, so `accounts.google.com/gsi/button` answers 403.
 
 ---
 
@@ -19,7 +21,8 @@ repository: `docs/AUTH.md` and `docs/BAC.md`. This document is the browser half.
 |---|---|
 | `src/services/google.ts` | loads `https://accounts.google.com/gsi/client` once; runs the sign-in prompt; disables auto-select |
 | `src/services/auth.ts` | holds the ID token **in memory**; the auth status; the account for display; the session epoch |
-| `src/services/session.ts` | on boot: ask Google for a fresh token, silently |
+| `src/services/session.ts` | on boot: adopt the saved token, else ask Google silently |
+| `src/services/sessionTokenStore.ts` | saves the ID token for **this tab only**, with an expiry check |
 | `src/services/sessionMarker.ts` | one boolean in `localStorage`: "this browser signed in before" |
 | `src/services/authRoutes.ts` | pure redirect rules, no imports |
 | `src/hooks/useAuth.ts` | `useSyncExternalStore` binding |
@@ -35,7 +38,9 @@ frontend's job is to obtain that token and keep it out of harm's way.
 | Option | Why it was not used |
 |---|---|
 | email + password | needs a password store, reset email and breach handling; the backend has no database |
-| a token in `localStorage` | any injected script can read it, and it survives a shared machine and a crash |
+| a token in `localStorage` | any injected script can read it, and it outlives the visit and is shared by every tab |
+| a token in a cookie | the two Vercel domains are different sites, so the cookie is third-party and blocked in some browsers; it also brings CSRF |
+| **GIS ID token in `sessionStorage`** | chosen for reload: one tab, cleared when the tab closes, no cross-site cookie |
 | a cookie set by the backend | different registrable domains; SameSite blocks it; it brings CSRF |
 | **GIS ID token in memory** | no shared domain, no server session, no secret in the bundle, nothing at rest |
 
@@ -100,33 +105,38 @@ page load
    │
    ▼
 startSessionRestore()
-   ├─ already signed in?            → nothing to do
-   ├─ no client id, or no marker?   → finishRestore()  (status: signed-out)
-   └─ else:
-        beginRestore()              → status: 'restoring' (before first render)
+   ├─ already signed in?                 → nothing to do
+   ├─ a usable token saved for this tab?  → status: 'signed-in' at once
+   ├─ no client id, or no marker?         → finishRestore()
+   └─ else (Google fallback):
+        beginRestore()                    → status: 'restoring'
         GIS initialize({auto_select: true}) + prompt()
-           ├─ credential arrives    → markSignedInBefore(); completeSignIn(token)
-           ├─ not displayed/skipped → finishRestore()
-           └─ 4000 ms timeout       → finishRestore()
+           ├─ credential arrives           → completeSignIn(token)
+           ├─ not displayed/skipped        → finishRestore()
+           └─ 8000 ms timeout              → finishRestore()
 ```
 
-The marker is written in the two places that can produce a session: the Google
-button's callback (`GoogleSignIn.tsx`, after `completeSignIn`) and a successful
-silent restore (`session.ts`). If it were only written on restore, no reload
-could ever restore anything, because the first reload would find no marker —
-that bug was fixed on 2026-12-10.
+The first path is the normal one. The token is saved in `sessionStorage` under
+`careerbuddy.idToken` on every successful sign-in, and it is adopted before the
+first render. The server still decides: the next request carries the token and a
+401 calls `requireSignIn`, which deletes both copies. An expired or unreadable
+saved token is deleted on boot and never sent.
+
+The second path is only a fallback, because Google answers silently only under
+conditions the app cannot control: an active Google session, consent, no One Tap
+cooldown, and FedCM allowing the automatic flow.
 
 | Rule | Reason |
 |---|---|
-| The marker is checked first | `prompt()` can show a one-tap dialog; a first-time visitor must not see it |
-| The marker is written on sign-in, not only on restore | restore happens only if the marker already exists |
-| The timeout is 4 s | a prompt that never answers must not hold the first paint |
-| A failed restore is not an error | the visitor simply signs in again |
-| Nothing is stored | the new token is as fresh as a sign-in token; the API verifies it from scratch |
+| The saved token is tried first | it is the only reliable path; no UI and no wait |
+| Only one key holds a token | one value to review and to clear |
+| Expired or unreadable means deleted | a token the server will refuse must not be sent |
+| Sign-out, a failed sign-in and every 401 clear it | a refused credential never survives |
+| The session id is not saved | a reload starts a new conversation; saved chats come from the server |
+| The marker is still written on sign-in | it lets the Google fallback ask only for a returning browser |
 
-The honest claim is: **a reload restores the session when Google answers
-silently.** It does not persist when the script is blocked, there is no Google
-session, or the user declines.
+A reload keeps the user signed in. It does **not** promise that a token stays
+valid: after expiry, or when the server refuses it, the user signs in again.
 
 ## 6. Protected routes
 
@@ -188,7 +198,7 @@ prose.
 
 | Value | Where | Why |
 |---|---|---|
-| ID token | **memory only** | a credential at rest is the risk this design removes |
+| ID token | memory, plus **this tab's `sessionStorage`** | a reload must keep the session, and the copy dies with the tab |
 | session id (`u_…`) | memory only (inside `auth.ts`) | it is a bearer handle until the server checks it |
 | chat list and messages | not stored; fetched from the API | the server is the only copy |
 | `careerbuddy.signedInBefore` | `localStorage`, value `"1"` | so a reload may ask Google silently; grants nothing, identifies nobody |
@@ -216,8 +226,13 @@ npm test        # node --test tests/auth.test.ts tests/auth-account.test.ts test
   origin (see [DEPLOYMENT.md](DEPLOYMENT.md)).
 - **No server-side revocation.** An ID token is valid for about an hour, and
   there is no logout-all.
-- **Restore depends on Google.** A blocked script, a blocked third-party context
-  or a declined prompt means a manual sign-in.
+- **A saved token is readable by script on this origin.** A token in memory was
+  already readable while the tab was open; the saved copy only survives a reload
+  in that same tab. It is still short-lived, audience-bound and verified by the
+  server on every request.
+- **The Google fallback still depends on Google.** A blocked script, a blocked
+  third-party context or a declined prompt means a manual sign-in — but only
+  when there is no saved token.
 - **Sign-up is the same Google flow as sign-in.** There is no password, no email
   verification step and no profile record in this app.
 - **The 401 path is tested with a stubbed adapter**, not against a real backend.

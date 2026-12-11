@@ -383,7 +383,7 @@ test('chat data is never written to browser storage', () => {
   }
 })
 
-test('the one browser-storage value is a sign-in marker, not a credential', () => {
+test('the sign-in marker is one boolean and carries no credential', () => {
   const source = readFileSync(
     fileURLToPath(new URL('../src/services/sessionMarker.ts', import.meta.url)),
     'utf8',

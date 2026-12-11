@@ -333,9 +333,28 @@ function attachAuthorization(config: InternalAxiosRequestConfig) {
 }
 
 /**
+ * The bearer credential a request actually carried, or `null`.
+ *
+ * A response can arrive after the page has moved on — the user signed in again,
+ * or signed out, while the request was in flight. The request's own header is
+ * the only honest record of which token the server judged.
+ */
+function bearerOf(config?: InternalAxiosRequestConfig): string | null {
+  const raw = config?.headers?.get?.('Authorization')
+  if (typeof raw !== 'string') return null
+  const match = /^Bearer\s+(.+)$/i.exec(raw.trim())
+  return match ? match[1].trim() : null
+}
+
+/**
  * React to a refusal the first time it is seen, before the error reaches the
  * page: a 401 makes the token unusable, and a session-scope 403 makes the id
  * unusable. Neither is ever retried with the same value.
+ *
+ * A 401 only acts when it belongs to the token this page is using now. A reply
+ * for a token that has since been replaced (a new sign-in) or dropped (a sign
+ * out) says nothing about the current session, so it is ignored. Without that
+ * check a slow 401 for an old account could sign out a newer one.
  */
 function recordAuthFailure(error: unknown) {
   if (axios.isAxiosError(error)) {
@@ -343,6 +362,10 @@ function recordAuthFailure(error: unknown) {
     const code = readCode(error.response?.data)
 
     if (status === 401) {
+      if (bearerOf(error.config) !== getAccessToken()) {
+        // Stale reply: the credential that was refused is no longer in use.
+        return Promise.reject(error)
+      }
       requireSignIn(
         (code && CODE_MESSAGES[code]) || 'Please sign in to continue with this action.',
       )

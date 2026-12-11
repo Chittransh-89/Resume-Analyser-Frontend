@@ -1,20 +1,28 @@
 /**
  * The one place that holds the Google ID token and the chat session id.
  *
- * Both live in module variables. Nothing is written to localStorage,
- * sessionStorage, a cookie or IndexedDB: a crash, a new tab or an explicit sign
- * out leaves no credential behind in the browser.
+ * The token lives in a module variable for the life of the page. A copy is kept
+ * in `sessionStorage` through `sessionTokenStore.ts`, so a reload in the same
+ * tab stays signed in; it is removed on sign-out, on a failed sign-in and on
+ * any 401. The session id is never stored: it is a bearer handle, and a reload
+ * rebuilds the conversation from the server's saved chats.
  *
- * A page reload, though, is expected to keep the user signed in. That is done
- * without storing anything here: `src/services/session.ts` asks Google Identity
- * Services for a fresh token on boot (silent re-authentication), and the API
- * verifies it like any other. The token is therefore never at rest in the
- * browser; if Google cannot answer silently, the user signs in again.
+ * `sessionStorage` and its reasons are in `sessionTokenStore.ts`. It is not
+ * `localStorage`, not a cookie and not IndexedDB: the token never outlives the
+ * tab, and no cross-site cookie is involved.
  *
- * This module has no imports on purpose. It is plain state plus a listener
- * list, so it can be tested with the Node test runner and used outside React.
- * The React binding is `src/hooks/useAuth.ts`.
+ * This module stays plain state plus a listener list, so it can be tested with
+ * the Node test runner and used outside React. The React binding is
+ * `src/hooks/useAuth.ts`.
  */
+
+// Explicit `.ts` so this module also loads in the Node test runner, which does
+// not guess file extensions.
+import {
+  clearSessionToken,
+  readSessionToken,
+  writeSessionToken,
+} from './sessionTokenStore.ts'
 
 export type AuthStatus =
   | 'signed-out'
@@ -225,6 +233,9 @@ export function completeSignIn(token: string): void {
 
   idToken = next
   sessionId = null
+  // Save for this tab so a reload keeps the user signed in. A token that is
+  // malformed or already expired is not saved.
+  writeSessionToken(next)
   publish({
     status: 'signed-in',
     error: null,
@@ -243,6 +254,7 @@ export function completeSignIn(token: string): void {
  */
 export function failSignIn(message: string): void {
   idToken = null
+  clearSessionToken()
   publish({
     status: 'auth-error',
     error: message,
@@ -260,6 +272,7 @@ export function failSignIn(message: string): void {
 export function signOut(): void {
   idToken = null
   sessionId = null
+  clearSessionToken()
   publish({
     status: 'signed-out',
     error: null,
@@ -275,8 +288,18 @@ export function signOut(): void {
 /**
  * The server refused the credential (401). It cannot be repaired by retrying,
  * so it is dropped and the user must sign in again.
+ *
+ * Idempotent: several requests can fail at the same moment. The first 401 does
+ * the reset; the rest find the page already signed out and change nothing, so
+ * the transcript is not reset again and the notice keeps its first text.
  */
 export function requireSignIn(message: string): void {
+  // Always remove the stored copy, even when the state is already cleared: the
+  // call is cheap and leaves no credential behind.
+  clearSessionToken()
+
+  if (state.status === 'signed-out' && state.signInRequired) return
+
   idToken = null
   sessionId = null
   publish({
@@ -289,6 +312,37 @@ export function requireSignIn(message: string): void {
     account: null,
     subject: null,
   })
+}
+
+/**
+ * Adopt the token saved for this tab, if there is a usable one.
+ *
+ * Runs on boot before the first render. The signature is not checked here (a
+ * browser cannot check it); the API verifies it on the first request and a 401
+ * runs `requireSignIn`, which clears both copies.
+ *
+ * The session id is not restored: a reload starts a new conversation and loads
+ * saved chats from the server, which is owner-scoped there.
+ *
+ * Returns true when a session was restored.
+ */
+export function restoreStoredSession(): boolean {
+  if (state.status === 'signed-in' && idToken) return true
+
+  const stored = readSessionToken()
+  if (!stored) return false
+
+  idToken = stored
+  sessionId = null
+  publish({
+    status: 'signed-in',
+    error: null,
+    notice: null,
+    signInRequired: false,
+    account: accountFromIdToken(stored),
+    subject: subjectFromIdToken(stored),
+  })
+  return true
 }
 
 /** Test helper: return to the state a fresh page load has. */

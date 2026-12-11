@@ -28,9 +28,10 @@ chats, the identity check — happens in a separate backend repository
 
 ### The three ideas behind it
 
-1. **The sign-in credential is never written down.** The Google ID token lives in
-   a JavaScript variable. A page reload gets a new one from Google, silently.
-   Nothing in `localStorage` is a credential.
+1. **The sign-in credential never outlives the tab.** The Google ID token lives
+   in a JavaScript variable, with one copy in `sessionStorage` so a reload stays
+   signed in. The copy is removed on sign-out and on any 401, is never written to
+   `localStorage`, and dies when the tab closes.
 2. **The chats live on the server, under your account.** The browser holds no
    copy. A second device sees the same chats, and the server decides who may read
    them.

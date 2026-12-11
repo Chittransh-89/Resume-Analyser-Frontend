@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { beginSignIn, completeSignIn, failSignIn } from '../services/auth'
 import { googleClientId, loadGoogleIdentity } from '../services/google'
-import { rememberSignedInBrowser } from '../services/session'
+import { cancelSessionRestore, rememberSignedInBrowser } from '../services/session'
 
 /**
  * Google Sign-In, using Google Identity Services and the ID-token flow.
@@ -59,6 +59,8 @@ const GoogleSignIn = ({
               return
             }
             beginSignIn()
+            // A manual choice wins over any silent restore still in flight.
+            cancelSessionRestore()
             completeSignIn(credential)
             // Record that this browser signed in, so a later reload asks Google
             // for a fresh token instead of showing the login page again. The
