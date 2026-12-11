@@ -9,8 +9,8 @@ state clearly that it is not the authorization boundary.
 
 **Backend counterpart:** `CAREER_BUDDY_PRODUCTION/docs/security/IDOR_BOLA_ARCHITECTURE.md`.
 
-Line numbers were checked against the working tree on 2026-12-10. Function names
-are the stable reference.
+Line numbers were checked against the working tree on 2026-12-10 and re-checked
+on 2026-12-11. Function names are the stable reference.
 
 ---
 
@@ -308,16 +308,26 @@ session id).
 
 ## D. Verification status
 
+Re-run on 2026-12-11, at branch `production-frontend`, commit `0442e57` (no
+source change since `1b3fd98`; that commit added this document):
+
 | Item | Status |
 |---|---|
-| `npm test` (Node test runner) | **45 pass, 0 fail** on 2026-12-10 |
-| `npm run typecheck` (`tsc --noEmit`) | **pass** |
-| `npm run build` | **success** |
+| `npm test` (Node test runner) | **45 pass, 0 fail** on 2026-12-11 |
+| `npm run typecheck` (`tsc --noEmit`) | **pass** on 2026-12-11 |
+| `npm run build` | **success** on 2026-12-11 |
 | Browser interaction (click-through, failed open, disabled composer) | **Not performed** |
-| Deployed frontend behaviour | **Not verified** |
+| Deployed frontend behaviour | **Not verified** — no `.vercel/project.json` in the repo and no deployment was probed |
 | Backend cross-account refusal | Verified in the backend repository, not here |
+| Anonymous `s_` bearer risk (backend M-01) | **Not reachable from this app** — the Advisor page is behind `RequireAuth` and saved-chat turns send no session id |
 
 The frontend suite proves the client sends the right fields, handles the listed
 statuses and does not persist credentials. It cannot prove that the deployed
 backend refuses a foreign id; that is the backend document's job, and live
 deployment there is still unverified too.
+
+What the browser check would add, and why it was not done: a real two-account
+session needs two live Google sign-ins and a running backend with
+`AUTH_MODE=bearer`. Neither was started in this pass, so no click-through is
+claimed. The unit tests cover the same branches with a transport double
+(`tests/chats.test.ts`, `tests/auth.test.ts`).
